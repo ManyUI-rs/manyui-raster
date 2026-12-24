@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Links have their own colour, and the accent is a mark (ported from `manyui-rs` `41c50d0`, merged there at `af94855`; KmsConsole's request, approved by the owner on 2026-12-24). `Scheme` gains `link`: links are drawn in it, checked at 4.5:1 against the background and the surface. The accent fills and marks (focused rows and buttons, selection marks, checks, progress) and is no longer text, so it needs 3:1 against the background and the surface (WCAG 2, 1.4.11), and `on_accent` 4.5:1 on it. A brand accent between 3:1 and 4.5:1, such as KmsConsole's teal `#067b77` on `#0e1b1d`, is now kept instead of being replaced by the built-in blue. `Scheme::accessible` replaces a failing link with the built-in one, or with the text colour. The built-in schemes' link is their accent, so the goldens do not change. A product that builds `Scheme` as a struct literal must add `link`.
 - `RasterKey` gains variants and `Target` gains `Item` and `Expander`: exhaustive matches on them must add arms. `Targets` entries carry the widget of an item.
 - Moved out of the `manyui-rs` workspace (`462624e`) into its own MIT repository, with its history, for KMS and desktop front ends (MUI-053). `manyui-core` and `manyui-gate` are pinned by revision.
 
