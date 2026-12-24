@@ -17,8 +17,8 @@ include = ["src/**", "tests/**", "fonts/**", "Cargo.toml", "README.md", "LICENSE
 
 [dependencies]
 # ManyUI-rs (MIT), pinned by revision.
-manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "865806cee1836459ddf9e742c2ec277fbefb6413" }
-manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "865806cee1836459ddf9e742c2ec277fbefb6413" }
+manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "ccb18aa9af205852c39305a19b3fbf42455efac7" }
+manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "ccb18aa9af205852c39305a19b3fbf42455efac7" }
 # Apache-2.0 OR MIT: shaping (GPOS kerning, marks), hinting through
 # skrifa, and glyph rasterisation.
 swash = "=0.2.10"
