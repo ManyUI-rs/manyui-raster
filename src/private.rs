@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 use crate::canvas::{Canvas, Clip};
 use crate::font::Weight;
 use crate::layout::{self, Look, Op, SlotSize};
-use crate::text::{Line, TextEngine};
+use crate::text::{Line, MissingGlyphs, TextEngine};
 use crate::{
     content_clip, content_dy, from_gate, paint_op, paint_plan, ControllerGate, DrawError,
     FrameToken, GraphicalRenderer, RasterPage, Rgb, Targets, MAX_TARGET_PIXELS, MAX_TARGET_SIDE,
@@ -175,6 +175,20 @@ impl GraphicalRenderer {
         if frame.size() != self.size() {
             return Err(DrawError::CanvasSize);
         }
+        // A private draw never replaces a missing glyph: refused whole.
+        let missing = self.engine.set_missing(MissingGlyphs::Refuse);
+        let drawn = self.draw_private_refusing(gate, view, labels, frame);
+        self.engine.set_missing(missing);
+        drawn
+    }
+
+    fn draw_private_refusing(
+        &mut self,
+        gate: &mut ControllerGate,
+        view: &PrivateView,
+        labels: &Labels<'_>,
+        frame: &mut PrivateFrame,
+    ) -> Result<FrameToken, DrawError> {
         let (token, targets) = gate
             .draw(|draft| -> Result<(RasterPage, Targets), DrawError> {
                 let document = draft.document();
@@ -629,6 +643,36 @@ mod tests {
             );
             assert_eq!(frame.canvas.pixels(), before.as_slice());
         }
+    }
+
+    #[test]
+    fn a_private_draw_never_replaces_a_missing_glyph() {
+        let mut renderer = renderer();
+        renderer.set_missing_glyphs(crate::MissingGlyphs::Replace);
+        let view = notice(None, KEY);
+        let mut root = view.document().root().clone();
+        if let Widget::Group { children, .. } = &mut root {
+            children[0] = Widget::Text {
+                id: "intro".into(),
+                text: "Notez la clé 漢".into(),
+            };
+        }
+        let document = Document::new("luks.recovery".into(), "Clé".into(), root)
+            .unwrap()
+            .with_action("ack")
+            .unwrap();
+        let view = PrivateView::new(
+            document,
+            vec![("line-0".to_owned(), OnScreen::text(KEY.to_owned()))],
+        )
+        .unwrap();
+        let mut gate = ControllerGate::new(view.document().clone()).unwrap();
+        let mut frame = PrivateFrame::new(WIDTH, HEIGHT).unwrap();
+        assert_eq!(
+            renderer.draw_private(&mut gate, &view, &Labels::english(), &mut frame),
+            Err(DrawError::MissingGlyph)
+        );
+        assert_eq!(renderer.missing_glyphs(), crate::MissingGlyphs::Replace);
     }
 
     #[test]

@@ -3,9 +3,12 @@
 //! Text is checked before anything is laid out: a control character, a
 //! right-to-left or bidirectional control character, or a character the
 //! embedded font has no glyph for refuses the whole frame (the host then
-//! draws the screen with the cells). The glyph cache is keyed by weight,
+//! draws the screen with the cells). A host that opts in
+//! ([`MissingGlyphs::Replace`]) gets one replacement character, U+FFFD,
+//! for each character the font lacks instead; nothing else changes. The glyph cache is keyed by weight,
 //! glyph ID and pixel size only: it never holds text.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use swash::scale::{Render, ScaleContext, Source};
@@ -25,6 +28,43 @@ pub(crate) enum TextIssue {
     Bidi,
     /// A control character other than a line feed.
     Control,
+}
+
+/// What to do with a character the embedded font has no glyph for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MissingGlyphs {
+    /// Refuse the whole frame ([`crate::DrawError::MissingGlyph`]): the
+    /// host draws the screen with `manyui-cells`. The default.
+    #[default]
+    Refuse,
+    /// Draw U+FFFD, the replacement character, for each missing character,
+    /// with the combining marks, joiners and joined characters that follow
+    /// it: one visible, distinct placeholder per character, never dropped.
+    /// Right-to-left text and control characters are still refused, and a
+    /// masked field's label and a private draw still refuse a missing
+    /// glyph. For hosts whose text is arbitrary, such as file names.
+    Replace,
+}
+
+/// The replacement character, which both weights of the font draw.
+pub(crate) const REPLACEMENT: char = '\u{FFFD}';
+
+/// Whether `c` belongs to the character before it: a combining mark, a
+/// joiner, a variation selector, an emoji modifier or a tag.
+fn continues(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200C..=0x200D
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0x1F3FB..=0x1F3FF
+            | 0xE0020..=0xE007F
+            | 0xE0100..=0xE01EF
+    )
 }
 
 /// One positioned glyph of a laid-out line, relative to the line's start
@@ -81,10 +121,16 @@ pub(crate) struct TextEngine {
     shaper: ShapeContext,
     scaler: ScaleContext,
     cache: HashMap<GlyphKey, GlyphMask>,
+    missing: MissingGlyphs,
 }
 
 /// Check `text` without laying it out.
 pub(crate) fn check(fonts: &Fonts, weight: Weight, text: &str) -> Result<(), TextIssue> {
+    check_with(fonts, weight, text, true)
+}
+
+/// [`check`], with or without the missing glyphs.
+fn check_with(fonts: &Fonts, weight: Weight, text: &str, glyphs: bool) -> Result<(), TextIssue> {
     let charmap = fonts.get(weight).charmap();
     for c in text.chars() {
         if c == '\n' || c == '\u{AD}' {
@@ -111,11 +157,55 @@ pub(crate) fn check(fonts: &Fonts, weight: Weight, text: &str) -> Result<(), Tex
         {
             return Err(TextIssue::Bidi);
         }
-        if charmap.map(c) == 0 {
+        if glyphs && charmap.map(c) == 0 {
             return Err(TextIssue::Glyph);
         }
     }
     Ok(())
+}
+
+/// `text` with each character the font lacks, and what continues it, as
+/// one [`REPLACEMENT`]; refused as [`check`] refuses it otherwise.
+pub(crate) fn replaced<'t>(
+    fonts: &Fonts,
+    weight: Weight,
+    text: &'t str,
+) -> Result<Cow<'t, str>, TextIssue> {
+    check_with(fonts, weight, text, false)?;
+    let charmap = fonts.get(weight).charmap();
+    if charmap.map(REPLACEMENT) == 0 {
+        return check(fonts, weight, text).map(|()| Cow::Borrowed(text));
+    }
+    let missing = |c: char| c != '\n' && c != '\u{AD}' && charmap.map(c) == 0;
+    if !text.chars().any(missing) {
+        return Ok(Cow::Borrowed(text));
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !missing(c) {
+            out.push(c);
+            continue;
+        }
+        out.push(REPLACEMENT);
+        let regional = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+        // A flag: two regional indicators.
+        if regional(c) && chars.peek().copied().is_some_and(regional) {
+            chars.next();
+        }
+        while let Some(&next) = chars.peek() {
+            if next == '\u{200D}' {
+                // A joiner and the character it joins.
+                chars.next();
+                chars.next();
+            } else if continues(next) {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+    }
+    Ok(Cow::Owned(out))
 }
 
 impl TextEngine {
@@ -125,7 +215,18 @@ impl TextEngine {
             shaper: ShapeContext::new(),
             scaler: ScaleContext::new(),
             cache: HashMap::new(),
+            missing: MissingGlyphs::Refuse,
         }
+    }
+
+    /// What lines do with missing glyphs from now on; returns what they
+    /// did until now.
+    pub fn set_missing(&mut self, missing: MissingGlyphs) -> MissingGlyphs {
+        std::mem::replace(&mut self.missing, missing)
+    }
+
+    pub fn missing(&self) -> MissingGlyphs {
+        self.missing
     }
 
     /// The font of `weight`, for laying out private text without the
@@ -168,7 +269,10 @@ impl TextEngine {
         text: &str,
         max_width: f32,
     ) -> Result<Vec<Line>, TextIssue> {
-        check(&self.fonts, weight, text)?;
+        let text = match self.missing {
+            MissingGlyphs::Refuse => check(&self.fonts, weight, text).map(|()| Cow::Borrowed(text)),
+            MissingGlyphs::Replace => replaced(&self.fonts, weight, text),
+        }?;
         let mut lines = Vec::new();
         for paragraph in text.split('\n') {
             self.paragraph(weight, size, paragraph, max_width, &mut lines);

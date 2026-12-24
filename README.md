@@ -50,6 +50,16 @@ buttons, and every step can be done with the pointer alone: each frame
 keeps its pointer targets, `Clicks` turns presses and releases into keys,
 and the renderer draws the cursor with its damage.
 
+A host may opt in to drawing what the font lacks instead of refusing:
+with `GraphicalRenderer::set_missing_glyphs(MissingGlyphs::Replace)`, each
+character Noto Sans cannot draw (with the marks and joiners that follow
+it) is drawn as one replacement character U+FFFD, never dropped, and
+widths and ellipses are measured on what is drawn. The default,
+`MissingGlyphs::Refuse`, refuses the whole frame as before; an installer
+keeps the default. Right-to-left and control characters are refused
+either way, and a masked field's label and a private draw always refuse.
+A U+FFFD already in the text looks the same as a replaced character.
+
 The `private` feature (off by default) draws one kind of private screen, a
 notice with a recovery key and its QR code, into a `PrivateFrame` that is
 never the public canvas and is overwritten when wiped or dropped

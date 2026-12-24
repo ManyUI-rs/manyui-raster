@@ -30,6 +30,16 @@
 //! refuses the frame, and the canvas is left as it was. The host then
 //! draws that screen with `manyui-cells`.
 //!
+//! # Missing glyphs (opt-in)
+//!
+//! A host whose text is arbitrary, such as file names, may opt in with
+//! [`GraphicalRenderer::set_missing_glyphs`]`(`[`MissingGlyphs::Replace`]`)`:
+//! each character the font lacks is then drawn as one replacement
+//! character, U+FFFD, measured and cut like any other, instead of refusing
+//! the frame. Right-to-left text and control characters are still
+//! refused, and so is a missing glyph in a masked field's label or in a
+//! private draw. The default, [`MissingGlyphs::Refuse`], never changes.
+//!
 //! # Trees, tables and tiles
 //!
 //! A tree or table is drawn as rows under column headers, a tiles widget
@@ -80,6 +90,8 @@ mod text;
 #[cfg(test)]
 mod collection_tests;
 #[cfg(test)]
+mod missing_tests;
+#[cfg(test)]
 mod tests;
 
 pub use canvas::{PixelRect, MAX_TARGET_PIXELS, MAX_TARGET_SIDE};
@@ -97,6 +109,7 @@ pub use style::{
     text_on, tone_colour, Rgb, Scheme, Style, MARK_CONTRAST, NEUTRAL_TONE, TEXT_CONTRAST,
     TONE_COLOURS, WARNING_TONE,
 };
+pub use text::MissingGlyphs;
 
 use manyui_core::{Document, Labels, Widget};
 use manyui_gate::DrawFailure;
@@ -120,7 +133,9 @@ pub enum DrawError {
     /// drawn now: no public document gives it; kept for hosts that match
     /// it.
     Unsupported,
-    /// Text needs a character the embedded font has no glyph for.
+    /// Text needs a character the embedded font has no glyph for, and
+    /// the renderer refuses it: by default ([`MissingGlyphs::Refuse`]),
+    /// and always in a masked field's label and a private draw.
     MissingGlyph,
     /// Right-to-left text or a bidirectional control character.
     Bidirectional,
@@ -246,6 +261,17 @@ impl GraphicalRenderer {
         let (width, height) = (self.canvas.width(), self.canvas.height());
         layout::tiles_size(&self.look.metrics, width, height)
             .map_or((0, 0), |(w, h)| (w.max(0) as u32, h.max(0) as u32))
+    }
+
+    /// What to do with characters the embedded font cannot draw in the
+    /// next draws: refuse the frame (the default) or draw U+FFFD for each.
+    pub fn set_missing_glyphs(&mut self, missing: MissingGlyphs) {
+        self.engine.set_missing(missing);
+    }
+
+    /// What is done with characters the font cannot draw.
+    pub fn missing_glyphs(&self) -> MissingGlyphs {
+        self.engine.missing()
     }
 
     /// The text scale chosen for this display.

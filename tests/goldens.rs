@@ -2,7 +2,8 @@
 //! 800, virtio-gpu's default mode under QEMU) in light and dark, and at
 //! 1024 × 768 and 1920 × 1080 in light, and two screens with a narrow
 //! no-break space before the colon (MUI-049), and a tree, a table and
-//! tiles at 800 × 600 in light and dark (MUI-053). Pixels are compared
+//! tiles at 800 × 600 in light and dark (MUI-053), and a table whose
+//! missing glyphs are replaced, opted in, in light. Pixels are compared
 //! exactly.
 //!
 //! The schemes are the built-in light and dark ones: they are not any
@@ -18,7 +19,7 @@ use manyui_core::{
     Align, CheckState, Choice, Column, Document, FieldValue, Labels, SecretRepeat, Shading, Sort,
     SortDirection, StepState, TableRow, Tile, Tone, TreeRow, Widget, Window,
 };
-use manyui_raster::{ControllerGate, Fonts, GraphicalRenderer, Style};
+use manyui_raster::{ControllerGate, Fonts, GraphicalRenderer, MissingGlyphs, Style};
 
 const FRENCH: Labels<'static> = Labels {
     unknown: "inconnu",
@@ -586,4 +587,55 @@ fn collections_match_their_golden_images() {
         failures.is_empty(),
         "differs from its golden: {failures:#?}"
     );
+}
+
+/// Opted in (`MissingGlyphs::Replace`), file names the font cannot draw
+/// show one replacement character per missing character, in light.
+#[test]
+fn replaced_glyphs_match_their_golden_image() {
+    let update = std::env::var_os("MANYUI_RASTER_UPDATE_GOLDENS").is_some();
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/replaced-light-800x600.png");
+    let rows = [
+        ("a", "写真 2026", "4,8 Go"),
+        ("b", "rapport-年次.odt", "12 Mo"),
+        ("c", "notes.txt", "4 Ko"),
+        (
+            "d",
+            "日本語のとても長いファイル名がここに続きますけれども最後まで.txt",
+            "1 Ko",
+        ),
+    ];
+    let table = Widget::Table {
+        id: "files".into(),
+        columns: vec![column("Nom", Align::Start), column("Taille", Align::End)],
+        sort: None,
+        rows: rows
+            .iter()
+            .map(|(id, name, size)| TableRow {
+                id: (*id).into(),
+                cells: vec![(*name).into(), (*size).into()],
+            })
+            .collect(),
+        window: None,
+        focused: Some("b".into()),
+    };
+    let screen = document("replaced", "Fichiers", vec![table], vec![]);
+    let mut renderer =
+        GraphicalRenderer::new(Fonts::noto_sans().unwrap(), Style::light(), 800, 600, None)
+            .unwrap();
+    renderer.set_missing_glyphs(MissingGlyphs::Replace);
+    let mut gate = ControllerGate::new(screen).unwrap();
+    let token = renderer.draw(&mut gate, &FRENCH).unwrap();
+    gate.presented(token).unwrap();
+    let (w, h, rgb) = png_bytes(&renderer);
+    if update {
+        write_png(&path, w, h, &rgb);
+    } else {
+        assert!(
+            read_png(&path) == Some((w, h, rgb)),
+            "differs from its golden: {}",
+            path.display()
+        );
+    }
 }

@@ -29,7 +29,7 @@ use crate::controller::{Target, Zone};
 use crate::font::Weight;
 use crate::logo::Logo;
 use crate::style::{Rgb, Scheme};
-use crate::text::{Line, LineMetrics, TextEngine, TextIssue};
+use crate::text::{Line, LineMetrics, MissingGlyphs, TextEngine, TextIssue};
 use crate::DrawError;
 
 /// The display's text scale, fixed for a session: 1, 1.25, 1.5 or 2.
@@ -883,7 +883,11 @@ impl Builder<'_, '_> {
         };
         if !label.is_empty() {
             let text = format!("{label}{entry}");
-            let lines = self.lines(Weight::Regular, m.body, &text, self.w)?;
+            // Never a replacement inside a masked field: refused whole.
+            let missing = self.engine.set_missing(MissingGlyphs::Refuse);
+            let lines = self.lines(Weight::Regular, m.body, &text, self.w);
+            self.engine.set_missing(missing);
+            let lines = lines?;
             self.y += self.emit(lines, self.x, self.y, Weight::Regular, m.body, s.text);
         }
         let line = m.body_line.height;
