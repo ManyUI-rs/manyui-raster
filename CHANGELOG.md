@@ -4,8 +4,15 @@
 
 ### Changed
 
+- `RasterKey` gains variants and `Target` gains `Item` and `Expander`: exhaustive matches on them must add arms. `Targets` entries carry the widget of an item.
 - Moved out of the `manyui-rs` workspace (`462624e`) into its own MIT repository, with its history, for KMS and desktop front ends (MUI-053). `manyui-core` and `manyui-gate` are pinned by revision.
 
 ### Added
 
+- Trees, tables and tiles are drawn (MUI-024 to MUI-031, MUI-053), for KMS and the desktop alike, instead of being refused with `DrawError::Unsupported`: measured columns with an ellipsis, dropped columns counted in the header, a drawn sort mark, tree indentation and expanders, window ranges and paths, the focused row ringed or outlined and named whole when cut, and tiles as a treemap in `GraphicalRenderer::tiles_size()` with the selection ringed and named. Whole frames or nothing: text the font cannot draw in a row, header or tile label refuses the frame.
+- Keys for trees, tables and tiles through the core's `ListFocus` and `TileFocus`: `RasterKey::Left`, `Right`, `SortNext`, `SortReverse` and `ZoomOut`, Tab between zones, and `RasterOutcome::Intent` with a checked `ItemIntent` (select and need are navigation, every other intent an action). Activation acts only on a focus a frame drew whole and in view, never on one moved by a key or a revision before it is drawn.
+- Pointer targets `Target::Item` and `Target::Expander`: a click selects the row or tile drawn under the pointer, a double click activates it, a click on an expander selects its row and toggles it. `Targets::item` names the widget and item a target drew, `Targets::revision` the revision.
+- Tile tones `tone_colour`, `TONE_COLOURS`, `NEUTRAL_TONE`, `WARNING_TONE` and `text_on`, kept apart under simulated colour vision deficiencies (A11Y-003, indicative criterion), and checked by a test.
+- Golden images of a tree, a table and tiles at 800 × 600, light and dark.
+- The focus helpers of one collection and `text_on` are ported from `manyui-slint` `keys.rs` and `theme.rs` (`gui-slint` `c6f3072`), relicensed under MIT by their sole author Sébastien Celles on 2026-12-24.
 - `cargo deny check licenses` refuses copyleft and unknown licences and any dependency on `manyui-slint` (MUI-054).

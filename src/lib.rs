@@ -5,7 +5,8 @@
 //! `swash`), a header, a centred content column, list rows and buttons
 //! with a focus ring, progress bars and masked fields drawn as shapes, in
 //! a light or dark scheme whose contrast is checked (design
-//! `kms-graphical-renderer.md`, stage 1).
+//! `kms-graphical-renderer.md`, stage 1), and trees, tables and tiles
+//! (MUI-024 to MUI-031, MUI-053), for KMS and the desktop alike.
 //!
 //! # Public screens only
 //!
@@ -24,10 +25,20 @@
 //! # Whole frames or nothing
 //!
 //! A frame is laid out and checked completely before any pixel changes:
-//! text the embedded font cannot draw, right-to-left text, a widget this
-//! stage does not draw (trees, tables, tiles) or a display too small for
-//! the page refuses the frame, and the canvas is left as it was. The host
-//! then draws that screen with `manyui-cells`.
+//! text the embedded font cannot draw (in a row, a header or a tile's
+//! label too), right-to-left text, or a display too small for the page
+//! refuses the frame, and the canvas is left as it was. The host then
+//! draws that screen with `manyui-cells`.
+//!
+//! # Trees, tables and tiles
+//!
+//! A tree or table is drawn as rows under column headers, a tiles widget
+//! as a treemap in an area of [`GraphicalRenderer::tiles_size`], for which
+//! the host lays its tiles out (MUI-037). Keys go to the core's
+//! `ListFocus` and `TileFocus` (see [`RasterController`]), which give
+//! checked intents ([`RasterOutcome::Intent`]); every row, tile and tree
+//! expander drawn is a pointer target naming its item
+//! ([`Targets::item`]). Tile tones come from [`tone_colour`].
 //!
 //! # Drawn is not presented
 //!
@@ -67,6 +78,8 @@ mod style;
 mod text;
 
 #[cfg(test)]
+mod collection_tests;
+#[cfg(test)]
 mod tests;
 
 pub use canvas::{PixelRect, MAX_TARGET_PIXELS, MAX_TARGET_SIDE};
@@ -80,14 +93,17 @@ pub use logo::MAX_LOGO_BYTES;
 pub use manyui_gate::{FrameToken, GateError};
 #[cfg(feature = "private")]
 pub use private::{PrivateFrame, PrivatePixels};
-pub use style::{Rgb, Scheme, Style, MARK_CONTRAST, TEXT_CONTRAST};
+pub use style::{
+    text_on, tone_colour, Rgb, Scheme, Style, MARK_CONTRAST, NEUTRAL_TONE, TEXT_CONTRAST,
+    TONE_COLOURS, WARNING_TONE,
+};
 
 use manyui_core::{Document, Labels, Widget};
 use manyui_gate::DrawFailure;
 use zeno::{Command, PathBuilder};
 
 use canvas::{Canvas, Clip};
-use layout::{Look, MarkKind, Metrics, Op};
+use layout::{Direction, Look, MarkKind, Metrics, Op};
 use text::TextEngine;
 
 /// The gate of the graphical renderer.
@@ -100,7 +116,9 @@ pub type ControllerGate = manyui_gate::ControllerGate<RasterController>;
 pub enum DrawError {
     /// The document has a slot for on-screen-only content.
     OnScreenOnly,
-    /// A widget this stage does not draw: a tree, table or tiles.
+    /// A widget this renderer does not draw. Trees, tables and tiles are
+    /// drawn now: no public document gives it; kept for hosts that match
+    /// it.
     Unsupported,
     /// Text needs a character the embedded font has no glyph for.
     MissingGlyph,
@@ -219,6 +237,15 @@ impl GraphicalRenderer {
             targets: Targets::default(),
             cursor: None,
         })
+    }
+
+    /// The area a tiles widget is drawn in: width, height in pixels. Hosts
+    /// lay tiles out for it, and again when it changes, so that their
+    /// aspect ratio matches (MUI-037).
+    pub fn tiles_size(&self) -> (u32, u32) {
+        let (width, height) = (self.canvas.width(), self.canvas.height());
+        layout::tiles_size(&self.look.metrics, width, height)
+            .map_or((0, 0), |(w, h)| (w.max(0) as u32, h.max(0) as u32))
     }
 
     /// The text scale chosen for this display.
@@ -450,11 +477,20 @@ impl GraphicalRenderer {
                         width: (x1 - x0) as u32,
                         height: (y1 - y0) as u32,
                     };
-                    (target.target, target.id.clone(), rect)
+                    controller::TargetEntry {
+                        target: target.target,
+                        id: target.id.clone(),
+                        widget: target.widget.clone(),
+                        rect,
+                    }
                 })
             })
             .collect();
-        Targets::new(document.screen_id().to_owned(), entries)
+        Targets::new(
+            document.screen_id().to_owned(),
+            document.revision(),
+            entries,
+        )
     }
 
     /// Lay `document` out with `controller`, a copy the gate lent, and
@@ -475,6 +511,7 @@ impl GraphicalRenderer {
             (document, slots),
             layout::Focus {
                 selected: manyui_gate::Controller::focused_choice(controller),
+                items: controller.collection_items(),
                 zone: controller.zone(),
             },
             size,
@@ -498,7 +535,15 @@ impl GraphicalRenderer {
             visible,
             line: self.look.metrics.body_line.height as u32,
         };
-        controller.laid_out(page);
+        // Drawn whole and in view: only then may the focused row or tile be
+        // activated (MUI-029).
+        let in_view = plan.item_focus.is_some_and(|(top, bottom)| {
+            top >= offset as i32 && bottom <= (offset + visible) as i32
+        });
+        if let Some(row) = plan.row_height.filter(|row| *row > 0) {
+            controller.set_page_rows(u64::from(visible / row as u32));
+        }
+        controller.laid_out(page, in_view);
         Ok((plan, page))
     }
 }
@@ -697,6 +742,16 @@ fn paint_mark(
             );
         }
         MarkKind::Dot => canvas.circle(x + s / 2.0, y + s / 2.0, s / 2.0, colour, clip),
+        MarkKind::Triangle(direction) => {
+            let [a, b, c] = match direction {
+                Direction::Right => [[0.25, 0.12], [0.85, 0.5], [0.25, 0.88]],
+                Direction::Down => [[0.12, 0.25], [0.88, 0.25], [0.5, 0.85]],
+                Direction::Up => [[0.12, 0.75], [0.88, 0.75], [0.5, 0.15]],
+            };
+            let at = |[px, py]: [f32; 2]| [x + px * s, y + py * s];
+            path.move_to(at(a)).line_to(at(b)).line_to(at(c)).close();
+            canvas.fill_path(&path, colour, clip);
+        }
         MarkKind::Warning => {
             path.move_to([x + s / 2.0, y + 0.05 * s])
                 .line_to([x + 0.98 * s, y + 0.92 * s])

@@ -2,9 +2,7 @@
 //! determinism, damage, scrolling and the gate.
 
 use super::*;
-use manyui_core::{
-    Align, CheckState, Choice, Column, FieldValue, SecretRepeat, Select, StepState, TableRow,
-};
+use manyui_core::{CheckState, Choice, FieldValue, SecretRepeat, Select, StepState};
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 800;
@@ -121,30 +119,11 @@ fn refusals_leave_the_canvas_and_the_pending_frame_as_they_were() {
             vec![],
         )
     };
-    let table = screen(
-        "table",
-        vec![Widget::Table {
-            id: "table".into(),
-            columns: vec![Column {
-                header: "Nom".into(),
-                align: Align::Start,
-            }],
-            sort: None,
-            rows: vec![TableRow {
-                id: "r".into(),
-                cells: vec!["sda".into()],
-            }],
-            window: None,
-            focused: None,
-        }],
-        vec![],
-    );
     let slot = screen("slot", vec![Widget::Slot { id: "key".into() }], vec![]);
     let cases = [
         (text("✓ SECRET-MARKER"), DrawError::MissingGlyph),
         (text("SECRET-MARKER שלום"), DrawError::Bidirectional),
         (text("SECRET-MARKER\u{1B}[2J"), DrawError::ControlCharacter),
-        (table, DrawError::Unsupported),
         (slot, DrawError::OnScreenOnly),
     ];
     for (document, expected) in cases {

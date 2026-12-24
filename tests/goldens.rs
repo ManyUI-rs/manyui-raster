@@ -1,7 +1,9 @@
 //! Golden images: installer-like screens at the reference display (1280 ×
 //! 800, virtio-gpu's default mode under QEMU) in light and dark, and at
 //! 1024 × 768 and 1920 × 1080 in light, and two screens with a narrow
-//! no-break space before the colon (MUI-049). Pixels are compared exactly.
+//! no-break space before the colon (MUI-049), and a tree, a table and
+//! tiles at 800 × 600 in light and dark (MUI-053). Pixels are compared
+//! exactly.
 //!
 //! The schemes are the built-in light and dark ones: they are not any
 //! product's look, which comes from its brand style.
@@ -13,7 +15,8 @@
 use std::path::PathBuf;
 
 use manyui_core::{
-    CheckState, Choice, Document, FieldValue, Labels, SecretRepeat, StepState, Widget,
+    Align, CheckState, Choice, Column, Document, FieldValue, Labels, SecretRepeat, Shading, Sort,
+    SortDirection, StepState, TableRow, Tile, Tone, TreeRow, Widget, Window,
 };
 use manyui_raster::{ControllerGate, Fonts, GraphicalRenderer, Style};
 
@@ -359,6 +362,216 @@ fn screens_match_their_golden_images() {
             let token = renderer
                 .draw(&mut gate, &labels)
                 .unwrap_or_else(|error| panic!("{name} {width}x{height}: {error:?}"));
+            gate.presented(token).unwrap();
+            let (w, h, rgb) = png_bytes(&renderer);
+            let path = directory.join(format!("{name}-{scheme}-{width}x{height}.png"));
+            if update {
+                write_png(&path, w, h, &rgb);
+            } else if read_png(&path) != Some((w, h, rgb)) {
+                failures.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "differs from its golden: {failures:#?}"
+    );
+}
+
+fn column(header: &str, align: Align) -> Column {
+    Column {
+        header: header.into(),
+        align,
+    }
+}
+
+fn tree_row(id: &str, depth: usize, expandable: bool, expanded: bool, size: &str) -> TreeRow {
+    TreeRow {
+        id: id.into(),
+        depth,
+        expandable,
+        expanded,
+        cells: vec![id.rsplit('/').next().unwrap_or(id).to_owned(), size.into()],
+    }
+}
+
+/// A home directory: the equivalent of the tiles, and the tree screen.
+fn home_tree(focused: Option<&str>) -> Widget {
+    Widget::Tree {
+        id: "tree".into(),
+        columns: vec![column("Nom", Align::Start), column("Taille", Align::End)],
+        rows: vec![
+            tree_row("/home", 0, true, true, "9,4 Go"),
+            tree_row("/home/Documents", 1, true, true, "3,1 Go"),
+            tree_row(
+                "/home/Documents/rapport-annuel-2026-version-finale-relue.odt",
+                2,
+                false,
+                false,
+                "12 Mo",
+            ),
+            tree_row("/home/Documents/factures", 2, true, false, "220 Mo"),
+            tree_row("/home/Images", 1, true, false, "4,8 Go"),
+            tree_row("/home/Musique", 1, true, false, "1,2 Go"),
+            tree_row("/home/notes.txt", 1, false, false, "4 Ko"),
+        ],
+        window: None,
+        ancestors: Vec::new(),
+        focused: focused.map(Into::into),
+    }
+}
+
+fn collection_screens() -> Vec<(&'static str, Document)> {
+    let table = Widget::Table {
+        id: "types".into(),
+        columns: vec![
+            column("Type", Align::Start),
+            column("Fichiers", Align::End),
+            column("Taille", Align::End),
+        ],
+        sort: Some(Sort {
+            column: 2,
+            direction: SortDirection::Descending,
+        }),
+        rows: [
+            ("video", "Vidéos", "38", "4,1 Go"),
+            (
+                "image",
+                "Images et photographies de vacances",
+                "2 114",
+                "3,9 Go",
+            ),
+            ("archive", "Archives", "57", "812 Mo"),
+            ("document", "Documents", "1 203", "640 Mo"),
+            ("code", "Code source", "18 922", "301 Mo"),
+            ("audio", "Audio", "412", "288 Mo"),
+        ]
+        .into_iter()
+        .map(|(id, name, count, size)| TableRow {
+            id: id.into(),
+            cells: vec![name.into(), count.into(), size.into()],
+        })
+        .collect(),
+        window: Some(Window {
+            offset: 0,
+            total: 14,
+        }),
+        focused: Some("image".into()),
+    };
+    // Tiles of every category, in frames with a band for their label.
+    let tile = |id: &str, depth, frame, tone, (x, y, w, h)| Tile {
+        id: id.into(),
+        x,
+        y,
+        w,
+        h,
+        tone,
+        depth,
+        frame,
+        label: Some(id.rsplit('/').next().unwrap_or(id).to_owned()),
+        detail: Some(if frame { "3,1 Go" } else { "12 Mo" }.into()),
+    };
+    let mut tiles = vec![
+        tile("/home", 0, true, Tone::Neutral, (0, 0, 10_000, 10_000)),
+        tile(
+            "/home/Documents",
+            1,
+            true,
+            Tone::Neutral,
+            (0, 700, 6_000, 9_300),
+        ),
+    ];
+    for n in 0..6u16 {
+        let (col, row) = (n % 2, n / 2);
+        tiles.push(tile(
+            &format!("/home/Documents/f{n}"),
+            2,
+            false,
+            Tone::Category(n as u8),
+            (col * 3_000, 1_400 + row * 2_866, 3_000, 2_866),
+        ));
+    }
+    tiles.push(tile(
+        "/home/Images",
+        1,
+        true,
+        Tone::Neutral,
+        (6_000, 700, 4_000, 9_300),
+    ));
+    for n in 0..6u16 {
+        tiles.push(tile(
+            &format!("/home/Images/i{n}"),
+            2,
+            false,
+            if n == 5 {
+                Tone::Warning
+            } else {
+                Tone::Category(6 + n as u8)
+            },
+            (
+                6_000 + (n % 2) * 2_000,
+                1_400 + (n / 2) * 2_866,
+                2_000,
+                2_866,
+            ),
+        ));
+    }
+    let treemap = Widget::Tiles {
+        id: "tiles".into(),
+        equivalent: "tree".into(),
+        tiles,
+        selected: Some("/home/Documents/f3".into()),
+        shading: Shading::Flat,
+        fallback: "Carte des fichiers".into(),
+    };
+    vec![
+        (
+            "tree",
+            document(
+                "tree",
+                "Arborescence",
+                vec![home_tree(Some(
+                    "/home/Documents/rapport-annuel-2026-version-finale-relue.odt",
+                ))],
+                vec![],
+            ),
+        ),
+        (
+            "table",
+            document("table", "Types de fichiers", vec![table], vec![]),
+        ),
+        (
+            "tiles",
+            document(
+                "tiles",
+                "Occupation du disque",
+                vec![treemap, home_tree(None)],
+                vec![],
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn collections_match_their_golden_images() {
+    let update = std::env::var_os("MANYUI_RASTER_UPDATE_GOLDENS").is_some();
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    let mut failures = Vec::new();
+    for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
+        for (name, screen) in collection_screens() {
+            let (width, height) = (800, 600);
+            let mut renderer = GraphicalRenderer::new(
+                Fonts::noto_sans().unwrap(),
+                style.clone(),
+                width,
+                height,
+                None,
+            )
+            .unwrap();
+            let mut gate = ControllerGate::new(screen).unwrap();
+            let token = renderer
+                .draw(&mut gate, &FRENCH)
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
             gate.presented(token).unwrap();
             let (w, h, rgb) = png_bytes(&renderer);
             let path = directory.join(format!("{name}-{scheme}-{width}x{height}.png"));

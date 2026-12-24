@@ -15,6 +15,10 @@
 //! OK and Back (MUI-052) are drawn on the same row, Back first and OK
 //! last: they are the renderer's, not choices of the document. Every row
 //! and button drawn is a pointer target of the plan.
+//!
+//! Trees, tables and tiles are laid out in `collections`.
+
+mod collections;
 
 use manyui_core::{
     elapsed_text_with, escape_untrusted, filter_text_with, link_text, pager_text, progress_amount,
@@ -78,9 +82,12 @@ impl Scale {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Metrics {
     pub body: u16,
+    /// Tile labels.
+    pub small: u16,
     pub heading: u16,
     pub title: u16,
     pub body_line: LineMetrics,
+    pub small_line: LineMetrics,
     pub heading_line: LineMetrics,
     pub title_line: LineMetrics,
     /// The spacing unit: half a body size.
@@ -94,13 +101,16 @@ impl Metrics {
     pub fn new(engine: &TextEngine, scale: Scale) -> Self {
         let size = |at_one| scale.px(at_one) as u16;
         let body = size(18);
+        let small = size(14);
         let heading = size(21);
         let title = size(28);
         Self {
             body,
+            small,
             heading,
             title,
             body_line: engine.metrics(Weight::Regular, body),
+            small_line: engine.metrics(Weight::Regular, small),
             heading_line: engine.metrics(Weight::Bold, heading),
             title_line: engine.metrics(Weight::Bold, title),
             unit: scale.px(9),
@@ -126,6 +136,17 @@ pub(crate) enum MarkKind {
     Activity(u8),
     /// A warning triangle with an exclamation mark in `inner`.
     Warning,
+    /// A filled triangle pointing that way: a collapsed tree row (right),
+    /// an expanded one (down), a sort direction (up, down).
+    Triangle(Direction),
+}
+
+/// Where a triangle points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direction {
+    Up,
+    Down,
+    Right,
 }
 
 /// One paint operation, in the coordinates of its layer.
@@ -202,11 +223,13 @@ pub(crate) struct SlotSize {
     pub centred: bool,
 }
 
-/// The focus to draw: the selected choice, and whether the list has the
-/// focus or OK or Back has it.
-#[derive(Clone, Copy, Debug)]
+/// The focus to draw: the selected choice, the focused row or selected
+/// tile of each tree, table or tiles in document order, and which zone has
+/// the focus.
+#[derive(Clone, Debug)]
 pub(crate) struct Focus<'a> {
     pub selected: Option<&'a str>,
+    pub items: Vec<Option<&'a str>>,
     pub zone: Zone,
 }
 
@@ -214,6 +237,7 @@ impl<'a> From<Option<&'a str>> for Focus<'a> {
     fn from(selected: Option<&'a str>) -> Self {
         Focus {
             selected,
+            items: Vec::new(),
             zone: Zone::Choices,
         }
     }
@@ -224,8 +248,11 @@ impl<'a> From<Option<&'a str>> for Focus<'a> {
 #[derive(Clone, Debug)]
 pub(crate) struct PlanTarget {
     pub target: Target,
-    /// The choice's ID, or `manyui.ok` and `manyui.back`: public.
+    /// The choice's ID, `manyui.ok` and `manyui.back`, or the item's ID:
+    /// public.
     pub id: String,
+    /// The tree, table or tiles holding the item; empty for a choice.
+    pub widget: String,
     pub rect: (i32, i32, i32, i32),
     /// In the scrolling content.
     pub content: bool,
@@ -242,6 +269,13 @@ pub(crate) struct Plan {
     pub content_height: i32,
     /// The focused list row, in content coordinates: `top..bottom`.
     pub focus: Option<(i32, i32)>,
+    /// The focused tree or table row or selected tile, while its zone has
+    /// the focus, in content coordinates: `top..bottom`. Activation needs it
+    /// whole in view.
+    pub item_focus: Option<(i32, i32)>,
+    /// The height of a tree or table row, when there is one: a page key
+    /// moves as many rows as the content area shows.
+    pub row_height: Option<i32>,
     /// The column: left edge and width.
     pub column: (i32, i32),
     /// Rows and buttons, in drawing order.
@@ -250,6 +284,13 @@ pub(crate) struct Plan {
     /// content coordinates otherwise: (fixed, x, y, w, h).
     #[cfg(test)]
     pub secrets: Vec<(bool, i32, i32, i32, i32)>,
+    /// The whole text of each cut focused row and selected tile, as drawn
+    /// under its tree, table or tiles.
+    #[cfg(test)]
+    pub named: Vec<String>,
+    /// The columns each tree or table left out to fit.
+    #[cfg(test)]
+    pub hidden: Vec<usize>,
 }
 
 pub(crate) fn text_error(issue: TextIssue) -> DrawError {
@@ -368,8 +409,22 @@ struct Builder<'a, 'l> {
     focus: Option<(i32, i32)>,
     /// Laying out the footer, drawn on the surface colour.
     in_footer: bool,
+    document: &'a Document,
+    /// The focused row or selected tile of each tree, table or tiles.
+    items: Vec<Option<String>>,
+    zone: Zone,
+    /// The next tree, table or tiles' index, in document order.
+    collection: usize,
+    item_focus: Option<(i32, i32)>,
+    row_height: Option<i32>,
+    /// The tiles' area height.
+    tiles_h: i32,
     #[cfg(test)]
     secrets: Vec<(bool, i32, i32, i32, i32)>,
+    #[cfg(test)]
+    named: Vec<String>,
+    #[cfg(test)]
+    hidden: Vec<usize>,
 }
 
 impl Builder<'_, '_> {
@@ -575,9 +630,8 @@ impl Builder<'_, '_> {
                 });
                 self.y += slot.h + self.m.unit;
             }
-            Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {
-                return Err(DrawError::Unsupported)
-            }
+            Widget::Tree { .. } | Widget::Table { .. } => self.list(widget)?,
+            Widget::Tiles { .. } => self.tiles(widget)?,
         }
         Ok(())
     }
@@ -687,6 +741,7 @@ impl Builder<'_, '_> {
             self.targets.push(PlanTarget {
                 target: Target::Row(index),
                 id: choice.id.clone(),
+                widget: String::new(),
                 rect: (self.x, self.y, self.w, height),
                 content: true,
             });
@@ -918,6 +973,14 @@ pub(crate) fn column(m: &Metrics, width: u32) -> Result<(i32, i32), DrawError> {
     Ok(((width - column_w) / 2, column_w))
 }
 
+/// The tiles' area on a `width` × `height` canvas: the column's width by
+/// half the height, at least three body lines; hosts lay tiles out for
+/// it (MUI-037).
+pub(crate) fn tiles_size(m: &Metrics, width: u32, height: u32) -> Result<(i32, i32), DrawError> {
+    let (_, column_w) = column(m, width)?;
+    Ok((column_w, (height as i32 / 2).max(3 * m.body_line.height)))
+}
+
 /// Lay `document` out for a `width` × `height` canvas. `slots` gives the
 /// room of each slot's private content; without it, a slot is refused.
 pub(crate) fn plan<'f>(
@@ -935,6 +998,7 @@ pub(crate) fn plan<'f>(
     let (column_x, column_w) = column(&m, width)?;
     let (width, height) = (width as i32, height as i32);
     let buttons = fitting_buttons(engine, &m, labels, document, column_w)?;
+    let (_, tiles_h) = tiles_size(&m, width as u32, height as u32)?;
     let mut builder = Builder {
         engine,
         m,
@@ -952,8 +1016,23 @@ pub(crate) fn plan<'f>(
         slots,
         focus: None,
         in_footer: false,
+        document,
+        items: focus
+            .items
+            .iter()
+            .map(|item| item.map(str::to_owned))
+            .collect(),
+        zone: focus.zone,
+        collection: 0,
+        item_focus: None,
+        row_height: None,
+        tiles_h,
         #[cfg(test)]
         secrets: Vec::new(),
+        #[cfg(test)]
+        named: Vec::new(),
+        #[cfg(test)]
+        hidden: Vec::new(),
     };
 
     // Header: the logo and the product's name on the surface colour.
@@ -1138,6 +1217,7 @@ pub(crate) fn plan<'f>(
                 builder.targets.push(PlanTarget {
                     target,
                     id,
+                    widget: String::new(),
                     rect: (x, y, w, button_h),
                     content: false,
                 });
@@ -1167,9 +1247,15 @@ pub(crate) fn plan<'f>(
         area,
         content_height,
         focus: builder.focus,
+        item_focus: builder.item_focus,
+        row_height: builder.row_height,
         column: (column_x, column_w),
         targets: builder.targets,
         #[cfg(test)]
         secrets: builder.secrets,
+        #[cfg(test)]
+        named: builder.named,
+        #[cfg(test)]
+        hidden: builder.hidden,
     })
 }

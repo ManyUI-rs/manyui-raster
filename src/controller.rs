@@ -1,11 +1,27 @@
 //! Focus, selection and scroll for the graphical renderer.
 //!
 //! Keys mean what they mean in the text console (`manyui-tui`'s
-//! `DocumentController` on choice screens), so the hints stay true:
-//! Previous and Next move between enabled choices, or scroll one line
-//! without them; Page Up and Down, Top and Bottom scroll; Activate selects
-//! the focused enabled choice; Cancel and Interrupt leave. Trees, tables
-//! and tiles are not drawn by this stage, so their keys do not exist here.
+//! `DocumentController`), so the hints stay true: Previous and Next move
+//! between enabled choices, or scroll one line without them; Page Up and
+//! Down, Top and Bottom scroll; Activate selects the focused enabled
+//! choice; Cancel and Interrupt leave.
+//!
+//! # Trees, tables and tiles (MUI-022, MUI-029)
+//!
+//! Each tree, table or tiles of the document has its focus, the core's
+//! `ListFocus` or `TileFocus`, which make every intent
+//! ([`RasterOutcome::Intent`]), already checked against the document.
+//! Focus starts in the first of them. Tab and Shift+Tab move between them,
+//! then the choices, Back and OK. In a tree or table, Previous and Next,
+//! the page keys, Top and Bottom move the focused row (asking for rows the
+//! window does not hold), Left and Right collapse, expand or walk a tree,
+//! the sort keys sort a table, and Activate activates. On tiles, Previous,
+//! Next, Left and Right move the selection to the neighbouring tile,
+//! Activate zooms in and [`RasterKey::ZoomOut`] zooms out; the page keys
+//! scroll. Activation acts only on a focus that a frame drew in view: a
+//! focus moved by a key or a revision, or scrolled away, is not activated
+//! until a frame shows it (and the gate only takes an action on the frame
+//! on screen).
 //!
 //! # OK and Back (MUI-052)
 //!
@@ -21,19 +37,29 @@
 //! # Pointer
 //!
 //! A press on a target is [`RasterKey::Point`]: it focuses it, a
-//! navigation key. A release is [`RasterKey::Press`]: it acts only when
-//! the target already has the focus, else it only focuses; through the
-//! gate, it acts only on the frame on screen. [`Clicks`] turns presses
-//! and releases into these keys: a release acts on a button, and on a list
-//! row only as the second click of a double click.
+//! navigation key; on a row or a tile it selects that item. A release is
+//! [`RasterKey::Press`]: it acts only when the target already has the
+//! focus, else it only focuses; through the gate, it acts only on the
+//! frame on screen. [`Clicks`] turns presses and releases into these keys:
+//! a release acts on a button and on a tree's expander (which toggles its
+//! row), and on a list row, a tree or table row or a tile only as the
+//! second click of a double click. The item a target names is found in
+//! the gate's document, which is the one the frame on screen drew: a new
+//! document closes keys until its frame is presented.
 
-use manyui_core::{Document, Screen, Select};
+use manyui_core::{
+    Document, ItemAction, ItemIntent, ListFocus, ListKey, Screen, Select, TileFocus, TileKey,
+    Widget,
+};
 use manyui_gate::{Controller, FocusRefused, KeyKind, StaleScreen};
 
 use crate::canvas::PixelRect;
 
 /// What a pointer can hit in a drawn frame. A choice is its index among
-/// the document's choices, in the order of `Document::choice_screen`.
+/// the document's choices, in the order of `Document::choice_screen`. A
+/// collection is the index of a tree, table or tiles among those of the
+/// document, in document order; an item is the index of a row among the
+/// rows the widget holds, or of a tile among its tiles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     /// A choice drawn as a list row.
@@ -44,30 +70,47 @@ pub enum Target {
     Ok,
     /// The Back button (MUI-052).
     Back,
+    /// A tree or table row, or a tile.
+    Item { collection: usize, index: usize },
+    /// The expander of an expandable tree row: one click toggles it.
+    Expander { collection: usize, index: usize },
 }
 
 impl Target {
-    /// Whether one click acts on it: every target but a list row.
+    /// Whether one click acts on it: every target but a list row, a tree
+    /// or table row and a tile.
     pub fn is_button(self) -> bool {
-        !matches!(self, Target::Row(_))
+        !matches!(self, Target::Row(_) | Target::Item { .. })
     }
 }
 
 /// Abstract keys; decoding the keyboard and the pointer is the host's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RasterKey {
-    /// Focus the previous enabled choice or button, or scroll one line
-    /// without one.
+    /// Focus the previous enabled choice or button, row or tile above, or
+    /// scroll one line without one (Up).
     Previous,
-    /// Focus the next enabled choice or button, or scroll one line
-    /// without one.
+    /// Focus the next enabled choice or button, row or tile below, or
+    /// scroll one line without one (Down).
     Next,
-    /// The previous zone: from the buttons to the list (Shift+Tab). As
-    /// `Previous` on a screen without OK or Back.
+    /// The previous zone (Shift+Tab): a tree, table or tiles, the list,
+    /// Back, OK. As `Previous` on a screen without any but the list.
     PreviousZone,
-    /// The next zone: from the list to the buttons (Tab). As `Next` on a
-    /// screen without OK or Back.
+    /// The next zone (Tab). As `Next` on a screen without any but the
+    /// list.
     NextZone,
+    /// Tree: collapse the focused row, or go to its parent. Tiles: the
+    /// tile on the left.
+    Left,
+    /// Tree: expand the focused row, or go to its first child. Tiles: the
+    /// tile on the right.
+    Right,
+    /// Table: sort by the next column, ascending (`s`).
+    SortNext,
+    /// Table: reverse the sort (`S`).
+    SortReverse,
+    /// Tiles: leave the current level (Backspace).
+    ZoomOut,
     LineUp,
     LineDown,
     PageUp,
@@ -75,7 +118,8 @@ pub enum RasterKey {
     Top,
     Bottom,
     /// Act on the focus: select the selected enabled choice in the list,
-    /// or press the focused OK or Back.
+    /// press the focused OK or Back, or activate the focused row or the
+    /// selected tile once a frame drew it in view.
     Activate,
     /// The user asked to leave this screen without choosing.
     Cancel,
@@ -100,6 +144,10 @@ pub enum RasterOutcome {
     /// OK on a screen without choices: the host handles it as its Enter
     /// (MUI-052). An action.
     Confirm,
+    /// An intent on a tree, table or tiles, checked against the document
+    /// shown (MUI-027). The application checks it again and decides.
+    /// Select and need are navigation, every other action an action.
+    Intent(ItemIntent),
     Cancel,
     Interrupt,
 }
@@ -120,10 +168,92 @@ pub struct RasterPage {
 /// Where the focus is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Zone {
+    /// A tree, table or tiles: its index among those of the document.
+    Collection(usize),
     /// The choices: the list and the document's own buttons.
     Choices,
     Back,
     Ok,
+}
+
+/// The focus of one tree, table or tiles.
+#[derive(Clone, Debug)]
+enum Collection {
+    List(ListFocus),
+    Tiles(TileFocus),
+}
+
+// Ported from manyui-slint keys.rs (gui-slint c6f3072), relicensed under MIT by its sole author Sébastien Celles on 2026-12-24.
+// The helpers of one zone's focus, `point` and `activate` included.
+impl Collection {
+    fn widget(&self) -> &str {
+        match self {
+            Self::List(focus) => focus.widget(),
+            Self::Tiles(focus) => focus.widget(),
+        }
+    }
+
+    fn item(&self) -> Option<&str> {
+        match self {
+            Self::List(focus) => focus.focused_item(),
+            Self::Tiles(focus) => focus.selected(),
+        }
+    }
+
+    fn shown(&mut self) {
+        match self {
+            Self::List(focus) => focus.shown(),
+            Self::Tiles(focus) => focus.shown(),
+        }
+    }
+
+    fn rebase(&mut self, document: &Document) {
+        match self {
+            Self::List(focus) => focus.rebase(document),
+            Self::Tiles(focus) => focus.rebase(document),
+        }
+    }
+
+    fn point(&mut self, document: &Document, item: &str) -> Option<ItemIntent> {
+        match self {
+            Self::List(focus) => focus.focus(document, item),
+            Self::Tiles(focus) => focus.select(document, item),
+        }
+    }
+
+    fn activate(&mut self, document: &Document) -> Option<ItemIntent> {
+        match self {
+            Self::List(focus) => focus.handle(document, ListKey::Activate, 1),
+            Self::Tiles(focus) => focus.handle(document, TileKey::Activate),
+        }
+    }
+}
+
+/// The trees, tables and tiles of `document`, in document order: the
+/// order of [`Target::Item`]'s `collection`.
+pub(crate) fn collections(document: &Document) -> Vec<&Widget> {
+    document
+        .entries()
+        .into_iter()
+        .map(|entry| entry.widget)
+        .filter(|widget| {
+            matches!(
+                widget,
+                Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. }
+            )
+        })
+        .collect()
+}
+
+/// The ID of item `index` of a tree, table or tiles, and for a tree row
+/// whether it is expandable.
+fn item_at(widget: &Widget, index: usize) -> Option<(&str, bool)> {
+    match widget {
+        Widget::Tree { rows, .. } => rows.get(index).map(|row| (row.id.as_str(), row.expandable)),
+        Widget::Table { rows, .. } => rows.get(index).map(|row| (row.id.as_str(), false)),
+        Widget::Tiles { tiles, .. } => tiles.get(index).map(|tile| (tile.id.as_str(), false)),
+        _ => None,
+    }
 }
 
 /// Focus, selection and scroll state for one document instance.
@@ -136,8 +266,20 @@ pub struct RasterController {
     /// Whether the screen draws OK and Back.
     ok: bool,
     back: bool,
+    /// One focus per tree, table or tiles, in document order.
+    collections: Vec<Collection>,
+    /// The revision the collections follow.
+    revision: Option<u64>,
+    /// The focused row's or selected tile's index in its widget, in the
+    /// last document seen.
+    item_index: Option<usize>,
+    /// The frame laid out with this state drew the focused row or tile
+    /// whole, in view.
+    in_view: bool,
     offset: u32,
     page: Option<RasterPage>,
+    /// Rows a page key moves in a tree or table.
+    page_rows: u64,
     /// Focus moved since the last draw: the next draw scrolls it into view.
     reveal: bool,
 }
@@ -157,11 +299,25 @@ impl RasterController {
     /// The document may be a new revision of this screen: keep the
     /// selected choice by ID when it is still enabled, else the first
     /// enabled one; keep the focus on OK or Back while the screen has it.
+    /// Rows and tiles follow a new revision as the core says (MUI-027),
+    /// and are not activated until a frame draws them.
     pub(crate) fn follow(&mut self, document: &Document) {
         (self.ok, self.back) = chrome(document);
         if !self.has(self.zone) {
             self.zone = Zone::Choices;
         }
+        if document.revision() != self.revision {
+            self.revision = document.revision();
+            let before = self.focused_item_owned();
+            for collection in &mut self.collections {
+                collection.rebase(document);
+            }
+            self.in_view = false;
+            if self.focused_item_owned() != before {
+                self.reveal = true;
+            }
+        }
+        self.sync_index(document);
         let screen = document.choice_screen();
         if screen == self.screen {
             return;
@@ -176,10 +332,31 @@ impl RasterController {
         self.screen = screen;
     }
 
+    fn focused_item_owned(&self) -> Option<(String, String)> {
+        self.focused_item()
+            .map(|(widget, item)| (widget.to_owned(), item.to_owned()))
+    }
+
+    /// Record where the focused item is in `document`.
+    fn sync_index(&mut self, document: &Document) {
+        self.item_index = match self.zone {
+            Zone::Collection(c) => self.collections.get(c).and_then(|collection| {
+                let item = collection.item()?;
+                let widget = *collections(document).get(c)?;
+                (0..)
+                    .map_while(|index| item_at(widget, index).map(|(id, _)| (index, id)))
+                    .find(|(_, id)| *id == item)
+                    .map(|(index, _)| index)
+            }),
+            _ => None,
+        };
+    }
+
     /// Whether this screen has `zone`. The list zone always exists: it
     /// scrolls when there is nothing to focus.
     fn has(&self, zone: Zone) -> bool {
         match zone {
+            Zone::Collection(c) => c < self.collections.len(),
             Zone::Choices => true,
             Zone::Back => self.back,
             Zone::Ok => self.ok,
@@ -198,22 +375,46 @@ impl RasterController {
         self.reveal
     }
 
+    /// The focused row or selected tile of each tree, table or tiles, in
+    /// document order, drawn as such even when another zone has the focus.
+    pub(crate) fn collection_items(&self) -> Vec<Option<&str>> {
+        self.collections.iter().map(Collection::item).collect()
+    }
+
     /// The focused target, as drawn: the selected choice in the list zone,
-    /// else OK or Back. A row and a button of the same choice are the same
-    /// focus.
+    /// the focused row or selected tile of a tree, table or tiles, else OK
+    /// or Back. A row and a button of the same choice are the same focus.
     pub fn focus(&self) -> Option<Target> {
         match self.zone {
+            Zone::Collection(collection) => self
+                .item_index
+                .map(|index| Target::Item { collection, index }),
             Zone::Choices => self.selected.map(Target::Row),
             Zone::Back => Some(Target::Back),
             Zone::Ok => Some(Target::Ok),
         }
     }
 
-    /// Record what a draw laid out, with the offset it used.
-    pub(crate) fn laid_out(&mut self, page: RasterPage) {
+    /// Record what a draw laid out, with the offset it used, and whether it
+    /// drew the focused row or tile whole, in view: only then may it be
+    /// activated.
+    pub(crate) fn laid_out(&mut self, page: RasterPage, in_view: bool) {
         self.offset = page.offset;
         self.page = Some(page);
         self.reveal = false;
+        self.in_view = in_view;
+        if in_view {
+            if let Zone::Collection(c) = self.zone {
+                if let Some(collection) = self.collections.get_mut(c) {
+                    collection.shown();
+                }
+            }
+        }
+    }
+
+    /// Rows a page key moves, from the last frame laid out.
+    pub(crate) fn set_page_rows(&mut self, rows: u64) {
+        self.page_rows = rows.max(1);
     }
 
     fn scroll(&mut self, next: impl FnOnce(u32, RasterPage) -> u32) {
@@ -243,11 +444,18 @@ impl RasterController {
         self.reveal = true;
     }
 
-    /// Move to the previous or next zone, in the order list, Back, OK.
-    /// Returns whether it moved. The list is skipped when it has nothing
-    /// to focus.
+    /// The zones in order: each tree, table or tiles, the list, Back, OK.
+    fn zones(&self) -> Vec<Zone> {
+        (0..self.collections.len())
+            .map(Zone::Collection)
+            .chain([Zone::Choices, Zone::Back, Zone::Ok])
+            .collect()
+    }
+
+    /// Move to the previous or next zone. Returns whether it moved. The
+    /// list is skipped when it has nothing to focus.
     fn change_zone(&mut self, forward: bool) -> bool {
-        let order = [Zone::Choices, Zone::Back, Zone::Ok];
+        let order = self.zones();
         let Some(at) = order.iter().position(|zone| *zone == self.zone) else {
             return false;
         };
@@ -270,15 +478,30 @@ impl RasterController {
         }
     }
 
-    /// Whether the screen has a button for OK or Back.
-    fn has_buttons(&self) -> bool {
-        self.ok || self.back
+    /// Whether Tab moves between zones rather than along the list.
+    fn has_zones(&self) -> bool {
+        self.ok || self.back || !self.collections.is_empty()
     }
 
     /// Act on the focus, as Enter or a click on it.
-    fn activate(&self) -> RasterOutcome {
+    fn activate(&mut self, document: &Document) -> RasterOutcome {
         match self.zone {
             Zone::Back => RasterOutcome::Cancel,
+            Zone::Collection(c) => {
+                if !self.in_view {
+                    // Not drawn in view: show it first.
+                    self.reveal = true;
+                    return RasterOutcome::Continue;
+                }
+                match self
+                    .collections
+                    .get_mut(c)
+                    .and_then(|collection| collection.activate(document))
+                {
+                    Some(intent) => RasterOutcome::Intent(intent),
+                    None => RasterOutcome::Continue,
+                }
+            }
             Zone::Choices | Zone::Ok => {
                 if let Some(choice) = self
                     .selected
@@ -299,8 +522,9 @@ impl RasterController {
         }
     }
 
-    /// Focus `target`; false when this screen has no such enabled target.
-    fn point(&mut self, target: Target) -> bool {
+    /// Focus `target`; `None` when this screen has no such enabled target,
+    /// else what focusing it gave.
+    fn point(&mut self, document: &Document, target: Target) -> Option<RasterOutcome> {
         match target {
             Target::Row(index) | Target::Button(index) => {
                 if !self
@@ -309,78 +533,111 @@ impl RasterController {
                     .get(index)
                     .is_some_and(|choice| choice.enabled)
                 {
-                    return false;
+                    return None;
                 }
                 self.selected = Some(index);
                 self.zone = Zone::Choices;
             }
             Target::Ok if self.ok => self.zone = Zone::Ok,
             Target::Back if self.back => self.zone = Zone::Back,
-            Target::Ok | Target::Back => return false,
+            Target::Ok | Target::Back => return None,
+            Target::Item { collection, index } | Target::Expander { collection, index } => {
+                let widget = *collections(document).get(collection)?;
+                let (item, expandable) = item_at(widget, index)?;
+                if matches!(target, Target::Expander { .. }) && !expandable {
+                    return None;
+                }
+                let focus = self.collections.get_mut(collection)?;
+                let intent = focus.point(document, item);
+                self.zone = Zone::Collection(collection);
+                self.item_index = Some(index);
+                self.reveal = true;
+                return Some(intent.map_or(RasterOutcome::Continue, RasterOutcome::Intent));
+            }
         }
         self.reveal = true;
-        true
+        Some(RasterOutcome::Continue)
     }
 
     /// Whether `target` has the focus.
     fn is_focused(&self, target: Target) -> bool {
         match (target, self.focus()) {
             (Target::Row(a) | Target::Button(a), Some(Target::Row(b))) => a == b,
+            (
+                Target::Item { collection, index } | Target::Expander { collection, index },
+                Some(Target::Item {
+                    collection: c,
+                    index: i,
+                }),
+            ) => collection == c && index == i,
             (a, b) => Some(a) == b,
         }
     }
-}
 
-impl Controller for RasterController {
-    type Key = RasterKey;
-    type Outcome = RasterOutcome;
-    type Page = RasterPage;
-
-    fn new(document: &Document) -> Self {
-        let screen = document.choice_screen();
-        let selected = first_enabled(&screen);
-        let (ok, back) = chrome(document);
-        Self {
-            screen,
-            selected,
-            zone: Zone::Choices,
-            ok,
-            back,
-            offset: 0,
-            page: None,
-            reveal: true,
-        }
+    /// Toggle the focused tree row through its expander.
+    fn toggle(&self, document: &Document, collection: usize, index: usize) -> RasterOutcome {
+        let toggle = collections(document)
+            .get(collection)
+            .and_then(|widget| {
+                let (item, expandable) = item_at(widget, index)?;
+                expandable.then(|| ItemIntent {
+                    screen_id: document.screen_id().to_owned(),
+                    revision: document.revision(),
+                    widget: widget.id().to_owned(),
+                    action: ItemAction::Toggle(item.to_owned()),
+                })
+            })
+            .filter(|intent| document.check_item_intent(intent).is_ok());
+        toggle.map_or(RasterOutcome::Continue, RasterOutcome::Intent)
     }
 
-    fn handle(
-        &mut self,
-        document: &Document,
-        key: RasterKey,
-    ) -> Result<RasterOutcome, StaleScreen> {
-        if document.screen_id() != self.screen.id {
-            return Err(StaleScreen);
+    /// A key in a tree or table.
+    fn list_key(&mut self, document: &Document, c: usize, key: RasterKey) -> RasterOutcome {
+        let list_key = match key {
+            RasterKey::Previous => ListKey::Up,
+            RasterKey::Next => ListKey::Down,
+            RasterKey::PageUp => ListKey::PageUp,
+            RasterKey::PageDown => ListKey::PageDown,
+            RasterKey::Top => ListKey::Home,
+            RasterKey::Bottom => ListKey::End,
+            RasterKey::Left => ListKey::Left,
+            RasterKey::Right => ListKey::Right,
+            RasterKey::SortNext => ListKey::SortNext,
+            RasterKey::SortReverse => ListKey::SortReverse,
+            _ => return RasterOutcome::Continue,
+        };
+        let page = self.page_rows;
+        let Some(Collection::List(list)) = self.collections.get_mut(c) else {
+            return RasterOutcome::Continue;
+        };
+        let intent = list.handle(document, list_key, page);
+        if !matches!(key, RasterKey::SortNext | RasterKey::SortReverse) {
+            self.reveal = true;
         }
-        self.follow(document);
-        let in_list = self.zone == Zone::Choices;
-        let has_focus = self.selected.is_some();
+        intent.map_or(RasterOutcome::Continue, RasterOutcome::Intent)
+    }
+
+    /// A key on tiles; `None` for the keys that scroll.
+    fn tile_key(&mut self, document: &Document, c: usize, key: RasterKey) -> Option<RasterOutcome> {
+        let tile_key = match key {
+            RasterKey::Previous => TileKey::Up,
+            RasterKey::Next => TileKey::Down,
+            RasterKey::Left => TileKey::Left,
+            RasterKey::Right => TileKey::Right,
+            RasterKey::ZoomOut => TileKey::Back,
+            RasterKey::SortNext | RasterKey::SortReverse => return Some(RasterOutcome::Continue),
+            _ => return None,
+        };
+        let Some(Collection::Tiles(tiles)) = self.collections.get_mut(c) else {
+            return Some(RasterOutcome::Continue);
+        };
+        let intent = tiles.handle(document, tile_key);
+        self.reveal = true;
+        Some(intent.map_or(RasterOutcome::Continue, RasterOutcome::Intent))
+    }
+
+    fn scroll_key(&mut self, key: RasterKey) {
         match key {
-            RasterKey::PreviousZone | RasterKey::NextZone if self.has_buttons() => {
-                self.change_zone(key == RasterKey::NextZone);
-            }
-            // Between the buttons, Up and Down move along them; the list
-            // is reached with Shift+Tab.
-            RasterKey::Previous if !in_list => {
-                if self.zone == Zone::Ok && self.back {
-                    self.zone = Zone::Back;
-                }
-            }
-            RasterKey::Next if !in_list => {
-                if self.zone == Zone::Back && self.ok {
-                    self.zone = Zone::Ok;
-                }
-            }
-            RasterKey::Previous | RasterKey::PreviousZone if has_focus => self.step(false),
-            RasterKey::Next | RasterKey::NextZone if has_focus => self.step(true),
             RasterKey::Previous | RasterKey::PreviousZone | RasterKey::LineUp => {
                 self.scroll(|offset, page| offset.saturating_sub(page.line.max(1)));
             }
@@ -395,35 +652,163 @@ impl Controller for RasterController {
             }
             RasterKey::Top => self.scroll(|_, _| 0),
             RasterKey::Bottom => self.scroll(|_, page| page.max_offset),
-            RasterKey::Activate => return Ok(self.activate()),
-            RasterKey::Cancel => return Ok(RasterOutcome::Cancel),
-            RasterKey::Interrupt => return Ok(RasterOutcome::Interrupt),
+            _ => {}
+        }
+    }
+
+    fn handle_key(&mut self, document: &Document, key: RasterKey) -> RasterOutcome {
+        let has_focus = self.selected.is_some();
+        match key {
+            RasterKey::Cancel => return RasterOutcome::Cancel,
+            RasterKey::Interrupt => return RasterOutcome::Interrupt,
+            RasterKey::Activate => return self.activate(document),
             RasterKey::Point(target) => {
-                self.point(target);
+                return self
+                    .point(document, target)
+                    .unwrap_or(RasterOutcome::Continue);
             }
             RasterKey::Press(target) => {
-                if self.is_focused(target) {
-                    return Ok(self.activate());
+                if !self.is_focused(target) {
+                    return self
+                        .point(document, target)
+                        .unwrap_or(RasterOutcome::Continue);
                 }
-                self.point(target);
+                return match target {
+                    Target::Expander { collection, index } => {
+                        self.toggle(document, collection, index)
+                    }
+                    _ => self.activate(document),
+                };
             }
+            RasterKey::PreviousZone | RasterKey::NextZone if self.has_zones() => {
+                self.change_zone(key == RasterKey::NextZone);
+                return RasterOutcome::Continue;
+            }
+            RasterKey::LineUp | RasterKey::LineDown => {
+                self.scroll_key(key);
+                return RasterOutcome::Continue;
+            }
+            _ => {}
         }
-        Ok(RasterOutcome::Continue)
+        if let Zone::Collection(c) = self.zone {
+            if matches!(self.collections.get(c), Some(Collection::Tiles(_))) {
+                if let Some(outcome) = self.tile_key(document, c, key) {
+                    return outcome;
+                }
+                self.scroll_key(key);
+                return RasterOutcome::Continue;
+            }
+            return self.list_key(document, c, key);
+        }
+        match key {
+            // Between the buttons, Up and Down move along them; the list
+            // is reached with Shift+Tab.
+            RasterKey::Previous if self.zone != Zone::Choices => {
+                if self.zone == Zone::Ok && self.back {
+                    self.zone = Zone::Back;
+                }
+            }
+            RasterKey::Next if self.zone != Zone::Choices => {
+                if self.zone == Zone::Back && self.ok {
+                    self.zone = Zone::Ok;
+                }
+            }
+            RasterKey::Previous | RasterKey::PreviousZone if has_focus => self.step(false),
+            RasterKey::Next | RasterKey::NextZone if has_focus => self.step(true),
+            // Tree, table and tiles keys do nothing on choices.
+            RasterKey::Left
+            | RasterKey::Right
+            | RasterKey::SortNext
+            | RasterKey::SortReverse
+            | RasterKey::ZoomOut => {}
+            other => self.scroll_key(other),
+        }
+        RasterOutcome::Continue
+    }
+}
+
+impl Controller for RasterController {
+    type Key = RasterKey;
+    type Outcome = RasterOutcome;
+    type Page = RasterPage;
+
+    fn new(document: &Document) -> Self {
+        let screen = document.choice_screen();
+        let selected = first_enabled(&screen);
+        let (ok, back) = chrome(document);
+        let collections: Vec<Collection> = collections(document)
+            .into_iter()
+            .filter_map(|widget| match widget {
+                Widget::Tiles { .. } => {
+                    TileFocus::new(document, widget.id()).map(Collection::Tiles)
+                }
+                _ => ListFocus::new(document, widget.id()).map(Collection::List),
+            })
+            .collect();
+        // Focus starts in the first tree, table or tiles, the screen's
+        // content, as in the text console.
+        let zone = if collections.is_empty() {
+            Zone::Choices
+        } else {
+            Zone::Collection(0)
+        };
+        let mut controller = Self {
+            screen,
+            selected,
+            zone,
+            ok,
+            back,
+            collections,
+            revision: document.revision(),
+            item_index: None,
+            in_view: false,
+            offset: 0,
+            page: None,
+            page_rows: 1,
+            reveal: true,
+        };
+        controller.sync_index(document);
+        controller
+    }
+
+    fn handle(
+        &mut self,
+        document: &Document,
+        key: RasterKey,
+    ) -> Result<RasterOutcome, StaleScreen> {
+        if document.screen_id() != self.screen.id {
+            return Err(StaleScreen);
+        }
+        self.follow(document);
+        let outcome = self.handle_key(document, key);
+        self.sync_index(document);
+        Ok(outcome)
     }
 
     fn kind(outcome: &RasterOutcome) -> KeyKind {
         match outcome {
             RasterOutcome::Cancel | RasterOutcome::Interrupt => KeyKind::Exit,
             RasterOutcome::Continue => KeyKind::Navigation,
+            RasterOutcome::Intent(intent) => match intent.action {
+                ItemAction::Select(_) | ItemAction::Need { .. } => KeyKind::Navigation,
+                _ => KeyKind::Action,
+            },
             _ => KeyKind::Action,
         }
     }
 
+    /// The focused row or selected tile, while a tree, table or tiles has
+    /// the focus.
     fn focused_item(&self) -> Option<(&str, &str)> {
-        None
+        let Zone::Collection(c) = self.zone else {
+            return None;
+        };
+        let collection = self.collections.get(c)?;
+        Some((collection.widget(), collection.item()?))
     }
 
-    /// The selected choice, which has the focus unless OK or Back has it.
+    /// The selected choice, which has the focus unless OK, Back or a
+    /// tree, table or tiles has it.
     fn focused_choice(&self) -> Option<&str> {
         self.selected
             .and_then(|index| self.screen.choices.get(index))
@@ -469,7 +854,8 @@ pub const WHEEL_LINES: u32 = 3;
 /// Turns pointer presses and releases into keys (design 6.2).
 ///
 /// A press on a target gives [`RasterKey::Point`]. A release on the target
-/// pressed gives [`RasterKey::Press`] when it is a button, or a list row
+/// pressed gives [`RasterKey::Press`] when it is a button or an expander
+/// ([`Target::is_button`]), or a list row, a tree or table row or a tile
 /// pressed for the second time within [`DOUBLE_CLICK_MS`]; anything else
 /// gives nothing. The host sends the key to the gate: a `Press` refused
 /// because the frame focusing the target is not on screen yet acts on
@@ -538,59 +924,101 @@ pub fn wheel_keys(steps: i32) -> impl Iterator<Item = RasterKey> {
     (0..count).map(move |_| key)
 }
 
-/// The pointer targets of one drawn frame, in canvas pixels: list rows
-/// as far as they are visible in the content area, and buttons. Keep them
-/// with the frame's token and hit-test against those of the frame on
-/// screen, never of one being drawn.
+/// One target of a drawn frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TargetEntry {
+    pub target: Target,
+    /// The choice's ID, `manyui.ok` or `manyui.back`, or the item's ID.
+    pub id: String,
+    /// The tree, table or tiles holding the item; empty for a choice.
+    pub widget: String,
+    pub rect: PixelRect,
+}
+
+/// The pointer targets of one drawn frame, in canvas pixels: list rows,
+/// tree and table rows, tree expanders and tiles as far as they are
+/// visible in the content area, and buttons. Keep them with the frame's
+/// token and hit-test against those of the frame on screen, never of one
+/// being drawn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Targets {
     screen: String,
-    entries: Vec<(Target, String, PixelRect)>,
+    revision: Option<u64>,
+    entries: Vec<TargetEntry>,
 }
 
 impl Targets {
-    pub(crate) fn new(screen: String, entries: Vec<(Target, String, PixelRect)>) -> Self {
-        Self { screen, entries }
+    pub(crate) fn new(screen: String, revision: Option<u64>, entries: Vec<TargetEntry>) -> Self {
+        Self {
+            screen,
+            revision,
+            entries,
+        }
     }
 
-    /// The target at pixel (`x`, `y`), if any.
+    /// The target at pixel (`x`, `y`), if any: the last drawn there, so a
+    /// tile rather than the frame holding it, an expander rather than its
+    /// row.
     pub fn hit(&self, x: u32, y: u32) -> Option<Target> {
         let inside =
             |r: &PixelRect| x >= r.x && x - r.x < r.width && y >= r.y && y - r.y < r.height;
         self.entries
             .iter()
             .rev()
-            .find(|(_, _, rect)| inside(rect))
-            .map(|(target, _, _)| *target)
+            .find(|entry| inside(&entry.rect))
+            .map(|entry| entry.target)
     }
 
     /// Where `target` is drawn, if it is.
     pub fn rect(&self, target: Target) -> Option<PixelRect> {
         self.entries
             .iter()
-            .find(|(t, _, _)| *t == target)
-            .map(|(_, _, rect)| *rect)
+            .find(|entry| entry.target == target)
+            .map(|entry| entry.rect)
+    }
+
+    /// The tree, table or tiles and the item ID a row, expander or tile
+    /// target names in this frame: the item the person saw. The
+    /// application checks it against the document it saw drawn.
+    pub fn item(&self, target: Target) -> Option<(&str, &str)> {
+        if !matches!(target, Target::Item { .. } | Target::Expander { .. }) {
+            return None;
+        }
+        self.entries
+            .iter()
+            .find(|entry| entry.target == target)
+            .map(|entry| (entry.widget.as_str(), entry.id.as_str()))
+    }
+
+    /// The revision of the document this frame drew.
+    pub fn revision(&self) -> Option<u64> {
+        self.revision
     }
 
     /// Every target and its rectangle, in drawing order.
     pub fn iter(&self) -> impl Iterator<Item = (Target, PixelRect)> + '_ {
-        self.entries
-            .iter()
-            .map(|(target, _, rect)| (*target, *rect))
+        self.entries.iter().map(|entry| (entry.target, entry.rect))
     }
 
     /// A public line for tests that drive the pointer:
-    /// `manyui-targets screen=<id> <id>@x,y,w,h ...`. Screen and choice
-    /// IDs are percent-encoded: every byte outside `A-Z a-z 0-9 - _ ~`,
-    /// including `.`, so that the reserved `manyui.ok` and `manyui.back`
-    /// never collide with a choice. No label is written.
+    /// `manyui-targets screen=<id> <id>@x,y,w,h ...`. Screen, choice,
+    /// widget and item IDs are percent-encoded: every byte outside
+    /// `A-Z a-z 0-9 - _ ~`, including `.` and `/`, so that the reserved
+    /// `manyui.ok` and `manyui.back` never collide with a choice. A row or
+    /// tile is written `<widget>/<item>`, an expander `<widget>/<item>/+`.
+    /// No label is written.
     pub fn log_line(&self) -> String {
         let mut line = format!("manyui-targets screen={}", encode(&self.screen));
-        for (target, id, r) in &self.entries {
-            let id = match target {
-                Target::Ok | Target::Back => id.clone(),
-                Target::Row(_) | Target::Button(_) => encode(id),
+        for entry in &self.entries {
+            let id = match entry.target {
+                Target::Ok | Target::Back => entry.id.clone(),
+                Target::Row(_) | Target::Button(_) => encode(&entry.id),
+                Target::Item { .. } => format!("{}/{}", encode(&entry.widget), encode(&entry.id)),
+                Target::Expander { .. } => {
+                    format!("{}/{}/+", encode(&entry.widget), encode(&entry.id))
+                }
             };
+            let r = entry.rect;
             line.push_str(&format!(" {id}@{},{},{},{}", r.x, r.y, r.width, r.height));
         }
         line
@@ -679,12 +1107,15 @@ mod tests {
         // Before any draw, scrolling does nothing.
         c.handle(&doc, RasterKey::Next).unwrap();
         assert_eq!(c.offset(), 0);
-        c.laid_out(RasterPage {
-            offset: 0,
-            max_offset: 50,
-            visible: 40,
-            line: 20,
-        });
+        c.laid_out(
+            RasterPage {
+                offset: 0,
+                max_offset: 50,
+                visible: 40,
+                line: 20,
+            },
+            false,
+        );
         c.handle(&doc, RasterKey::Next).unwrap();
         assert_eq!(c.offset(), 20);
         c.handle(&doc, RasterKey::PageDown).unwrap();
@@ -856,11 +1287,18 @@ mod tests {
             width: 3,
             height: 4,
         };
+        let entry = |target, id: &str, x| TargetEntry {
+            target,
+            id: id.into(),
+            widget: String::new(),
+            rect: rect(x),
+        };
         let targets = Targets::new(
             "disk choice".into(),
+            None,
             vec![
-                (Target::Row(0), "manyui.ok".into(), rect(1)),
-                (Target::Ok, "manyui.ok".into(), rect(5)),
+                entry(Target::Row(0), "manyui.ok", 1),
+                entry(Target::Ok, "manyui.ok", 5),
             ],
         );
         assert_eq!(
