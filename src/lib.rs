@@ -77,6 +77,7 @@
 //! into keys with [`Clicks`]. The cursor is a sprite the renderer draws on
 //! the canvas ([`GraphicalRenderer::set_cursor`]), with its damage.
 
+mod access;
 mod canvas;
 mod controller;
 mod font;
@@ -88,12 +89,15 @@ mod style;
 mod text;
 
 #[cfg(test)]
+mod access_tests;
+#[cfg(test)]
 mod collection_tests;
 #[cfg(test)]
 mod missing_tests;
 #[cfg(test)]
 mod tests;
 
+pub use access::{AccessNode, AccessRect, AccessTree, Actions, Role};
 pub use canvas::{PixelRect, MAX_TARGET_PIXELS, MAX_TARGET_SIDE};
 pub use controller::{
     wheel_keys, Clicks, RasterController, RasterKey, RasterOutcome, RasterPage, Target, Targets,
@@ -199,6 +203,7 @@ pub struct GraphicalRenderer {
     changed: Vec<PixelRect>,
     damage: [Damage; BUFFERS],
     targets: Targets,
+    access: AccessTree,
     cursor: Option<Cursor>,
 }
 
@@ -250,6 +255,7 @@ impl GraphicalRenderer {
                 rects: Vec::new(),
             }),
             targets: Targets::default(),
+            access: AccessTree::default(),
             cursor: None,
         })
     }
@@ -344,28 +350,55 @@ impl GraphicalRenderer {
         if has_slot(gate.document()) {
             return Err(DrawError::OnScreenOnly);
         }
-        let (token, targets) = gate
-            .draw(|draft| -> Result<(RasterPage, Targets), DrawError> {
-                let document = draft.document();
-                let (plan, page) = self.lay_out(draft.controller(), labels, document, &[])?;
-                paint_plan(&mut self.scratch, &mut self.engine, &self.look, &plan, page);
-                let targets = self.targets_of(document, &plan, page);
-                // From here on the canvas no longer holds the pending frame.
-                draft.before_writing();
-                // The cursor stays where it is: lifted for the comparison,
-                // then drawn again on the new frame.
-                let at = self.lift_cursor();
-                self.changed.clear();
-                self.canvas.take_from(&self.scratch, &mut self.changed);
-                self.record_changed();
-                if let Some(at) = at {
-                    self.place_cursor(at);
-                }
-                Ok((page, targets))
-            })
+        let (token, (targets, access)) = gate
+            .draw(
+                |draft| -> Result<(RasterPage, (Targets, AccessTree)), DrawError> {
+                    let document = draft.document();
+                    let (plan, page) = self.lay_out(draft.controller(), labels, document, &[])?;
+                    paint_plan(&mut self.scratch, &mut self.engine, &self.look, &plan, page);
+                    let targets = self.targets_of(document, &plan, page);
+                    let controller = draft.controller();
+                    let access = access::build(&access::Frame {
+                        document,
+                        labels,
+                        plan: &plan,
+                        page,
+                        focus: controller.focus(),
+                        items: controller
+                            .collection_items()
+                            .into_iter()
+                            .map(|item| item.map(str::to_owned))
+                            .collect(),
+                        selected: manyui_gate::Controller::focused_choice(controller)
+                            .map(str::to_owned),
+                        canvas: (self.canvas.width(), self.canvas.height()),
+                        product: self.look.product.as_deref().filter(|p| !p.is_empty()),
+                    });
+                    // From here on the canvas no longer holds the pending frame.
+                    draft.before_writing();
+                    // The cursor stays where it is: lifted for the comparison,
+                    // then drawn again on the new frame.
+                    let at = self.lift_cursor();
+                    self.changed.clear();
+                    self.canvas.take_from(&self.scratch, &mut self.changed);
+                    self.record_changed();
+                    if let Some(at) = at {
+                        self.place_cursor(at);
+                    }
+                    Ok((page, (targets, access)))
+                },
+            )
             .map_err(from_gate)?;
         self.targets = targets;
+        self.access = access;
         Ok(token)
+    }
+
+    /// The accessibility tree of the last public frame drawn (empty after a
+    /// private one). Keep a copy with its token, as the targets: publish it
+    /// only once that frame is presented.
+    pub fn accessibility(&self) -> &AccessTree {
+        &self.access
     }
 
     /// The pointer targets of the last frame drawn, public or private.

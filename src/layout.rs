@@ -258,6 +258,17 @@ pub(crate) struct PlanTarget {
     pub content: bool,
 }
 
+/// Where a widget, the title or the product name was laid out, for the
+/// accessibility tree: the widget's ID, or `manyui.title` and
+/// `manyui.product`.
+#[derive(Clone, Debug)]
+pub(crate) struct PlanBox {
+    pub id: String,
+    pub rect: (i32, i32, i32, i32),
+    /// In the scrolling content.
+    pub content: bool,
+}
+
 /// A laid-out document.
 pub(crate) struct Plan {
     /// Header, buttons and footer, in canvas coordinates.
@@ -280,6 +291,8 @@ pub(crate) struct Plan {
     pub column: (i32, i32),
     /// Rows and buttons, in drawing order.
     pub targets: Vec<PlanTarget>,
+    /// Where each widget, the title and the product name were laid out.
+    pub boxes: Vec<PlanBox>,
     /// Every masked field's box, in canvas coordinates when fixed or
     /// content coordinates otherwise: (fixed, x, y, w, h).
     #[cfg(test)]
@@ -419,6 +432,7 @@ struct Builder<'a, 'l> {
     row_height: Option<i32>,
     /// The tiles' area height.
     tiles_h: i32,
+    boxes: Vec<PlanBox>,
     #[cfg(test)]
     secrets: Vec<(bool, i32, i32, i32, i32)>,
     #[cfg(test)]
@@ -491,6 +505,20 @@ impl Builder<'_, '_> {
     }
 
     fn widget(&mut self, widget: &Widget) -> Result<(), DrawError> {
+        let top = self.y;
+        self.widget_ops(widget)?;
+        let unlabelled = matches!(widget, Widget::Group { label, .. } if label.is_empty());
+        if !unlabelled {
+            self.boxes.push(PlanBox {
+                id: widget.id().to_owned(),
+                rect: (self.x, top, self.w, (self.y - top).max(0)),
+                content: !self.in_footer,
+            });
+        }
+        Ok(())
+    }
+
+    fn widget_ops(&mut self, widget: &Widget) -> Result<(), DrawError> {
         let (body, s, labels) = (self.m.body, self.s, self.labels);
         match widget {
             Widget::Group {
@@ -1031,6 +1059,7 @@ pub(crate) fn plan<'f>(
         item_focus: None,
         row_height: None,
         tiles_h,
+        boxes: Vec::new(),
         #[cfg(test)]
         secrets: Vec::new(),
         #[cfg(test)]
@@ -1085,6 +1114,13 @@ pub(crate) fn plan<'f>(
         );
         fixed.append(&mut header);
         fixed.append(&mut builder.ops);
+        if product.is_some() {
+            builder.boxes.push(PlanBox {
+                id: "manyui.product".into(),
+                rect: (column_x, 0, column_w, header_h),
+                content: false,
+            });
+        }
     }
 
     // Footer: always shown whole, at the bottom.
@@ -1119,6 +1155,9 @@ pub(crate) fn plan<'f>(
         #[cfg(test)]
         for secret in &mut builder.secrets {
             *secret = (true, secret.1, secret.2 + top, secret.3, secret.4);
+        }
+        for placed in builder.boxes.iter_mut().filter(|placed| !placed.content) {
+            placed.rect.1 += top;
         }
         fixed.append(&mut ops);
     }
@@ -1240,7 +1279,13 @@ pub(crate) fn plan<'f>(
 
     // Content: the title, then the body.
     builder.y = m.unit * 2;
+    let title_top = builder.y;
     builder.paragraph(document.title(), Weight::Bold, m.title, scheme.text)?;
+    builder.boxes.push(PlanBox {
+        id: "manyui.title".into(),
+        rect: (column_x, title_top, column_w, builder.y - title_top),
+        content: true,
+    });
     builder.widget(document.root())?;
     let content_height = builder.y + m.unit;
     builder.targets.extend(button_targets);
@@ -1255,6 +1300,7 @@ pub(crate) fn plan<'f>(
         row_height: builder.row_height,
         column: (column_x, column_w),
         targets: builder.targets,
+        boxes: builder.boxes,
         #[cfg(test)]
         secrets: builder.secrets,
         #[cfg(test)]

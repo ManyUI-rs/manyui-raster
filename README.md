@@ -66,6 +66,14 @@ never the public canvas and is overwritten when wiped or dropped
 (`architecture/private-notice-kms.md`, MUI-050). It is meant only for a
 platform that wipes and never exports the buffers the frame is copied to.
 
+Each public frame drawn also has an accessibility tree
+(`GraphicalRenderer::accessibility`): roles, names, values, bounds, states
+(focused, selected, expanded, disabled, checked) and relations (level,
+position in set, row and column counts), with the pointer target that acts
+on each node. A host publishes it only once that frame is presented, and
+maps it to its platform (AccessKit for `manyui-desktop`). A private frame
+has none; a masked field says only its label and how many characters.
+
 The embedded font is Noto Sans 2.015 under the SIL Open Font License 1.1;
 see `fonts/noto-sans-2.015/PROVENANCE.md`. Ship `NOTO_SANS_NOTICE` with any
 binary using this crate.

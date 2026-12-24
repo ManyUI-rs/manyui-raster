@@ -221,6 +221,9 @@ impl GraphicalRenderer {
             })
             .map_err(from_gate)?;
         self.targets = targets;
+        // Never a tree of a private frame: a slot's content is on-screen
+        // only.
+        self.access = crate::AccessTree::default();
         Ok(token)
     }
 
