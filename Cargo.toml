@@ -1,22 +1,24 @@
 [package]
 name = "manyui-raster"
 description = "Draws public ManyUI documents as antialiased graphics on a pixel target, for Linux KMS"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+repository = "https://github.com/ManyUI-rs/manyui-raster.git"
 # The embedded Noto Sans files are under the SIL Open Font License 1.1;
 # see fonts/noto-sans-2.015/PROVENANCE.md. Packages that ship this crate
 # must also ship that licence (NOTO_SANS_NOTICE holds its text).
-include = ["src/**", "tests/**", "fonts/**", "Cargo.toml", "README.md", "LICENSE"]
+include = ["src/**", "tests/**", "fonts/**", "Cargo.toml", "README.md", "LICENSE", "CHANGELOG.md"]
 
 # Never a dependency of manyui-core, manyui-cli or manyui-tui, and no
 # terminal crate. Public screens only, unless the `private` feature is on:
 # then a PrivateView's notice can be drawn into a PrivateFrame (MUI-050).
 
 [dependencies]
-manyui-core.workspace = true
-manyui-gate = { path = "../manyui-gate" }
+# ManyUI-rs (MIT), pinned by revision.
+manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "462624ee79cfd6949c9efaff257eb52d86e5b0a4" }
+manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "462624ee79cfd6949c9efaff257eb52d86e5b0a4" }
 # Apache-2.0 OR MIT: shaping (GPOS kerning, marks), hinting through
 # skrifa, and glyph rasterisation.
 swash = "=0.2.10"
