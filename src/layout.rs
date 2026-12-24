@@ -22,7 +22,7 @@ mod collections;
 
 use manyui_core::{
     elapsed_text_with, escape_untrusted, filter_text_with, link_text, pager_text, progress_amount,
-    status_text, CheckState, Choice, Document, Labels, SecretRepeat, StepState, Widget,
+    status_text, CheckState, Choice, Document, Labels, SecretRepeat, StepState, Stroke, Widget,
 };
 
 use crate::controller::{Target, Zone};
@@ -189,12 +189,28 @@ pub(crate) enum Op {
         size: u16,
         colour: Rgb,
     },
+    /// The strokes of a drawing area (MUI-055), painted in `ink` inside
+    /// the area `x, y, w, h` and clipped to it; widths from `widths.0` to
+    /// `widths.1` pixels. A copy of the document's strokes, dropped with
+    /// the plan.
+    Strokes {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        strokes: Vec<Stroke>,
+        widths: (f32, f32),
+        ink: Rgb,
+    },
 }
 
 impl Op {
     fn shift(&mut self, dy: i32) {
         match self {
-            Op::Rect { y, .. } | Op::RoundRect { y, .. } | Op::Mark { y, .. } => *y += dy,
+            Op::Rect { y, .. }
+            | Op::RoundRect { y, .. }
+            | Op::Mark { y, .. }
+            | Op::Strokes { y, .. } => *y += dy,
             Op::Text { baseline, .. } => *baseline += dy,
             Op::Logo { y, .. } | Op::Slot { y, .. } => *y += dy,
         }
@@ -269,6 +285,15 @@ pub(crate) struct PlanBox {
     pub content: bool,
 }
 
+/// Where a drawing area's strokes go, inside its frame, in content
+/// coordinates: a drawing area is never in the footer (MUI-055).
+#[derive(Clone, Debug)]
+pub(crate) struct PlanDrawing {
+    /// The widget's ID: public.
+    pub id: String,
+    pub rect: (i32, i32, i32, i32),
+}
+
 /// A laid-out document.
 pub(crate) struct Plan {
     /// Header, buttons and footer, in canvas coordinates.
@@ -293,6 +318,8 @@ pub(crate) struct Plan {
     pub targets: Vec<PlanTarget>,
     /// Where each widget, the title and the product name were laid out.
     pub boxes: Vec<PlanBox>,
+    /// Every drawing area, in document order.
+    pub drawings: Vec<PlanDrawing>,
     /// Every masked field's box, in canvas coordinates when fixed or
     /// content coordinates otherwise: (fixed, x, y, w, h).
     #[cfg(test)]
@@ -433,6 +460,7 @@ struct Builder<'a, 'l> {
     /// The tiles' area height.
     tiles_h: i32,
     boxes: Vec<PlanBox>,
+    drawings: Vec<PlanDrawing>,
     #[cfg(test)]
     secrets: Vec<(bool, i32, i32, i32, i32)>,
     #[cfg(test)]
@@ -640,6 +668,9 @@ impl Builder<'_, '_> {
                     self.paragraph(&escape_untrusted(line), Weight::Regular, body, s.muted)?;
                 }
             }
+            Widget::Drawing {
+                id, name, strokes, ..
+            } => self.drawing(id, name, strokes)?,
             Widget::Slot { id } => {
                 let slots = self.slots;
                 let Some(index) = slots.iter().position(|slot| slot.id == *id) else {
@@ -894,6 +925,46 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
+    /// A drawing area (MUI-055): its name, then a framed area as wide as
+    /// the column and as high as the tiles' area, holding the strokes.
+    /// The text equivalent is for the accessibility tree.
+    fn drawing(&mut self, id: &str, name: &str, strokes: &[Stroke]) -> Result<(), DrawError> {
+        let (m, s) = (self.m, self.s);
+        self.paragraph(name, Weight::Regular, m.body, s.muted)?;
+        let (x, y, w, h) = (self.x, self.y, self.w, self.tiles_h);
+        let b = m.border;
+        self.ops.push(Op::Rect {
+            x,
+            y,
+            w,
+            h,
+            colour: s.muted,
+        });
+        let inner = (x + b, y + b, w - 2 * b, h - 2 * b);
+        self.ops.push(Op::Rect {
+            x: inner.0,
+            y: inner.1,
+            w: inner.2,
+            h: inner.3,
+            colour: s.surface,
+        });
+        self.ops.push(Op::Strokes {
+            x: inner.0,
+            y: inner.1,
+            w: inner.2,
+            h: inner.3,
+            strokes: strokes.to_vec(),
+            widths: (b as f32, 2.0 * m.unit as f32),
+            ink: s.text,
+        });
+        self.drawings.push(PlanDrawing {
+            id: id.to_owned(),
+            rect: inner,
+        });
+        self.y += h + m.unit;
+        Ok(())
+    }
+
     /// A masked field: its label, then a box with one dot per character
     /// typed, drawn as shapes (MUI-047). Only the count reaches here.
     fn secret(
@@ -1060,6 +1131,7 @@ pub(crate) fn plan<'f>(
         row_height: None,
         tiles_h,
         boxes: Vec::new(),
+        drawings: Vec::new(),
         #[cfg(test)]
         secrets: Vec::new(),
         #[cfg(test)]
@@ -1301,6 +1373,7 @@ pub(crate) fn plan<'f>(
         column: (column_x, column_w),
         targets: builder.targets,
         boxes: builder.boxes,
+        drawings: builder.drawings,
         #[cfg(test)]
         secrets: builder.secrets,
         #[cfg(test)]

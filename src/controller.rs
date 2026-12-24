@@ -54,6 +54,7 @@ use manyui_core::{
 use manyui_gate::{Controller, FocusRefused, KeyKind, StaleScreen};
 
 use crate::canvas::PixelRect;
+use crate::drawing::DrawingArea;
 
 /// What a pointer can hit in a drawn frame. A choice is its index among
 /// the document's choices, in the order of `Document::choice_screen`. A
@@ -945,6 +946,7 @@ pub struct Targets {
     screen: String,
     revision: Option<u64>,
     entries: Vec<TargetEntry>,
+    drawings: Vec<DrawingArea>,
 }
 
 impl Targets {
@@ -953,7 +955,29 @@ impl Targets {
             screen,
             revision,
             entries,
+            drawings: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_drawings(mut self, drawings: Vec<DrawingArea>) -> Self {
+        self.drawings = drawings;
+        self
+    }
+
+    /// The drawing areas of this frame (MUI-055), in document order, as
+    /// far as they are visible. They are not pointer targets: a pen or
+    /// pointer over one acts on nothing, and the host reads positions in
+    /// it as input of its own.
+    pub fn drawings(&self) -> &[DrawingArea] {
+        &self.drawings
+    }
+
+    /// The drawing area under canvas position (`x`, `y`), with the
+    /// position in its own coordinates (0 to 1), if one is visible there.
+    pub fn drawing_at(&self, x: f64, y: f64) -> Option<(&DrawingArea, (f64, f64))> {
+        self.drawings
+            .iter()
+            .find_map(|area| area.locate(x, y).map(|at| (area, at)))
     }
 
     /// The target at pixel (`x`, `y`), if any: the last drawn there, so a

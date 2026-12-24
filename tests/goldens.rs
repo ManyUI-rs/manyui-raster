@@ -639,3 +639,80 @@ fn replaced_glyphs_match_their_golden_image() {
         );
     }
 }
+
+/// A pen test screen (MUI-055): strokes of varying width, a dot and a
+/// stroke running off the area's edges, clipped inside its frame.
+fn drawing_screen() -> Document {
+    use manyui_core::{Stroke, StrokePoint};
+    let point = |x: f32, y: f32, width: f32| StrokePoint { x, y, width };
+    // A wave whose pressure rises then falls.
+    let wave = Stroke {
+        points: (0..=60)
+            .map(|step| {
+                let t = step as f32 / 60.0;
+                let width = 1.0 - (2.0 * t - 1.0).abs();
+                point(
+                    0.05 + 0.9 * t,
+                    0.3 + 0.15 * (t * std::f32::consts::TAU * 2.0).sin(),
+                    width,
+                )
+            })
+            .collect(),
+    };
+    // A light, even stroke.
+    let line = Stroke {
+        points: vec![point(0.1, 0.7, 0.1), point(0.5, 0.6, 0.1)],
+    };
+    // A tap.
+    let dot = Stroke {
+        points: vec![point(0.7, 0.7, 0.6)],
+    };
+    // Off two edges at full width: clipped to the area.
+    let corner = Stroke {
+        points: vec![point(0.8, 0.85, 0.5), point(1.0, 1.0, 1.0)],
+    };
+    let left = Stroke {
+        points: vec![point(0.0, 0.2, 1.0), point(0.0, 0.9, 1.0)],
+    };
+    document(
+        "pen",
+        "Essai du stylet",
+        vec![
+            text("intro", "Dessinez dans la zone ci-dessous."),
+            Widget::Drawing {
+                id: "pad".into(),
+                name: "Zone d’essai".into(),
+                text: "5 traits, pression de 0,1 à 1".into(),
+                strokes: vec![wave, line, dot, corner, left],
+            },
+        ],
+        vec![],
+    )
+}
+
+#[test]
+fn a_drawing_matches_its_golden_images() {
+    let update = std::env::var_os("MANYUI_RASTER_UPDATE_GOLDENS").is_some();
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    let mut failures = Vec::new();
+    for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
+        let (width, height) = (800, 600);
+        let mut renderer =
+            GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, width, height, None)
+                .unwrap();
+        let mut gate = ControllerGate::new(drawing_screen()).unwrap();
+        let token = renderer.draw(&mut gate, &FRENCH).unwrap();
+        gate.presented(token).unwrap();
+        let (w, h, rgb) = png_bytes(&renderer);
+        let path = directory.join(format!("drawing-{scheme}-{width}x{height}.png"));
+        if update {
+            write_png(&path, w, h, &rgb);
+        } else if read_png(&path) != Some((w, h, rgb)) {
+            failures.push(path.display().to_string());
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "differs from its golden: {failures:#?}"
+    );
+}

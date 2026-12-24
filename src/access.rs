@@ -82,6 +82,9 @@ pub enum Role {
     Tiles,
     /// The selected tile.
     Tile,
+    /// A drawing area (MUI-055): named, described by the host's text
+    /// equivalent. Pen input goes to the host; it has no action here.
+    Drawing,
 }
 
 /// A rectangle on the canvas, in pixels. It may lie outside the canvas, or
@@ -445,6 +448,12 @@ impl TreeBuilder<'_, '_> {
                 self.choice(&choice.id, &choice.label, choice.enabled, false)
             }
             Widget::Slot { .. } => return Vec::new(),
+            Widget::Drawing { name, text, .. } => {
+                let placed = self.placed(id);
+                let mut node = AccessNode::new(format!("widget:{id}"), Role::Drawing, name.clone());
+                node.description = Some(text.clone());
+                self.push(node, placed)
+            }
             Widget::Progress {
                 label,
                 done,

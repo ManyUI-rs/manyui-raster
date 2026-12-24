@@ -50,6 +50,14 @@
 //! expander drawn is a pointer target naming its item
 //! ([`Targets::item`]). Tile tones come from [`tone_colour`].
 //!
+//! # Drawing areas (MUI-055)
+//!
+//! A `Widget::Drawing` is drawn as its name and a framed area holding the
+//! host's strokes, antialiased and of varying width, clipped inside the
+//! frame. The renderer keeps no stroke. [`Targets::drawings`] gives where
+//! each area was drawn, so that a host turns pen positions over the frame
+//! on screen into the area's own coordinates ([`DrawingArea::locate`]).
+
 //! # Drawn is not presented
 //!
 //! The same rule as the cells: a [`ControllerGate`] (from `manyui-gate`)
@@ -80,6 +88,7 @@
 mod access;
 mod canvas;
 mod controller;
+mod drawing;
 mod font;
 mod layout;
 mod logo;
@@ -93,6 +102,8 @@ mod access_tests;
 #[cfg(test)]
 mod collection_tests;
 #[cfg(test)]
+mod drawing_tests;
+#[cfg(test)]
 mod missing_tests;
 #[cfg(test)]
 mod tests;
@@ -103,6 +114,7 @@ pub use controller::{
     wheel_keys, Clicks, RasterController, RasterKey, RasterOutcome, RasterPage, Target, Targets,
     DOUBLE_CLICK_MS, WHEEL_LINES,
 };
+pub use drawing::DrawingArea;
 pub use font::{FontError, Fonts, Weight, NOTO_SANS_NOTICE, NOTO_SANS_VERSION};
 pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
@@ -545,11 +557,35 @@ impl GraphicalRenderer {
                 })
             })
             .collect();
+        // Drawing areas, as far as they are visible in the content area.
+        let drawings = plan
+            .drawings
+            .iter()
+            .filter_map(|drawing| {
+                let (x, y, w, h) = drawing.rect;
+                let y = y + dy;
+                let x0 = x.max(0);
+                let x1 = (x + w).min(width);
+                let y0 = y.max(plan.area.0).max(0);
+                let y1 = (y + h).min(plan.area.1).min(height);
+                (x1 > x0 && y1 > y0).then(|| DrawingArea {
+                    id: drawing.id.clone(),
+                    area: (x, y, w, h),
+                    visible: PixelRect {
+                        x: x0 as u32,
+                        y: y0 as u32,
+                        width: (x1 - x0) as u32,
+                        height: (y1 - y0) as u32,
+                    },
+                })
+            })
+            .collect();
         Targets::new(
             document.screen_id().to_owned(),
             document.revision(),
             entries,
         )
+        .with_drawings(drawings)
     }
 
     /// Lay `document` out with `controller`, a copy the gate lent, and
@@ -713,6 +749,31 @@ fn paint_op(
             (*colour, *inner),
             clip,
         ),
+        Op::Strokes {
+            x,
+            y,
+            w,
+            h,
+            strokes,
+            widths,
+            ink,
+        } => {
+            let y = y + dy;
+            let inside = Clip {
+                x0: clip.x0.max(*x),
+                y0: clip.y0.max(y),
+                x1: clip.x1.min(x + w),
+                y1: clip.y1.min(y + h),
+            };
+            if inside.x0 >= inside.x1 || inside.y0 >= inside.y1 {
+                return;
+            }
+            let area = (*x as f32, y as f32, *w as f32, *h as f32);
+            for stroke in strokes {
+                let discs = drawing::discs(&stroke.points, area, *widths);
+                canvas.fill_path(&drawing::outline(&discs), *ink, inside);
+            }
+        }
         Op::Text {
             x,
             baseline,
