@@ -154,7 +154,10 @@ pub use controller::{
     DOUBLE_CLICK_MS, WHEEL_LINES,
 };
 pub use drawing::DrawingArea;
-pub use font::{FontError, Fonts, Weight, NOTO_SANS_NOTICE, NOTO_SANS_VERSION};
+pub use font::{
+    FontError, Fonts, Weight, NOTO_SANS_ARABIC_NOTICE, NOTO_SANS_ARABIC_VERSION,
+    NOTO_SANS_HEBREW_NOTICE, NOTO_SANS_HEBREW_VERSION, NOTO_SANS_NOTICE, NOTO_SANS_VERSION,
+};
 pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
 pub use manyui_gate::{FrameToken, GateError};

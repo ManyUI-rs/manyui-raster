@@ -1,22 +1,100 @@
-//! The embedded Noto Sans, Regular and Bold (OFL-1.1, unmodified).
+//! The embedded fonts, unmodified, under OFL-1.1: Noto Sans, Noto Sans
+//! Arabic and Noto Sans Hebrew, each in Regular and Bold (MUI-057, UT-33).
+//!
+//! Noto Sans is the renderer's font: its metrics set the lines. The Arabic
+//! and Hebrew fonts are fallbacks, chosen for each grapheme cluster by
+//! cmap coverage ([`Fonts::covering`]), so that a base and its marks always
+//! share one font.
 
 use swash::FontRef;
 
-/// Upstream release of the embedded font files.
+/// Upstream release of the embedded Noto Sans files.
 pub const NOTO_SANS_VERSION: &str = "2.015";
+
+/// Upstream release of the embedded Noto Sans Arabic files.
+pub const NOTO_SANS_ARABIC_VERSION: &str = "2.013";
+
+/// Upstream release of the embedded Noto Sans Hebrew files.
+pub const NOTO_SANS_HEBREW_VERSION: &str = "3.001";
 
 /// The SIL Open Font License 1.1 text and copyright notice that must ship
 /// with any binary embedding this crate's font (`OFL.txt`, unmodified).
 pub const NOTO_SANS_NOTICE: &str = include_str!("../fonts/noto-sans-2.015/OFL.txt");
 
+/// Noto Sans Arabic's `OFL.txt`, unmodified, which must ship with any
+/// binary embedding this crate, as [`NOTO_SANS_NOTICE`] must.
+pub const NOTO_SANS_ARABIC_NOTICE: &str = include_str!("../fonts/noto-sans-arabic-2.013/OFL.txt");
+
+/// Noto Sans Hebrew's `OFL.txt`, unmodified, which must ship with any
+/// binary embedding this crate, as [`NOTO_SANS_NOTICE`] must.
+pub const NOTO_SANS_HEBREW_NOTICE: &str = include_str!("../fonts/noto-sans-hebrew-3.001/OFL.txt");
+
 static REGULAR: &[u8] = include_bytes!("../fonts/noto-sans-2.015/NotoSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/noto-sans-2.015/NotoSans-Bold.ttf");
+static ARABIC_REGULAR: &[u8] =
+    include_bytes!("../fonts/noto-sans-arabic-2.013/NotoSansArabic-Regular.ttf");
+static ARABIC_BOLD: &[u8] =
+    include_bytes!("../fonts/noto-sans-arabic-2.013/NotoSansArabic-Bold.ttf");
+static HEBREW_REGULAR: &[u8] =
+    include_bytes!("../fonts/noto-sans-hebrew-3.001/NotoSansHebrew-Regular.ttf");
+static HEBREW_BOLD: &[u8] =
+    include_bytes!("../fonts/noto-sans-hebrew-3.001/NotoSansHebrew-Bold.ttf");
 
 /// The two weights the renderer uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Weight {
     Regular,
     Bold,
+}
+
+/// An embedded family, in the order a cluster falls back across them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Family {
+    Latin,
+    Arabic,
+    Hebrew,
+}
+
+impl Family {
+    pub(crate) const ALL: [Family; 3] = [Family::Latin, Family::Arabic, Family::Hebrew];
+}
+
+/// One embedded font file: a family in a weight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Face {
+    pub family: Family,
+    pub weight: Weight,
+}
+
+impl Face {
+    /// Noto Sans in `weight`, the renderer's own font.
+    pub(crate) fn latin(weight: Weight) -> Self {
+        Face {
+            family: Family::Latin,
+            weight,
+        }
+    }
+
+    fn index(self) -> usize {
+        let family = match self.family {
+            Family::Latin => 0,
+            Family::Arabic => 1,
+            Family::Hebrew => 2,
+        };
+        family * 2 + usize::from(self.weight == Weight::Bold)
+    }
+
+    /// The font file, as embedded.
+    pub(crate) fn data(self) -> &'static [u8] {
+        [
+            REGULAR,
+            BOLD,
+            ARABIC_REGULAR,
+            ARABIC_BOLD,
+            HEBREW_REGULAR,
+            HEBREW_BOLD,
+        ][self.index()]
+    }
 }
 
 /// Why the fonts cannot be used. The host then draws the whole session
@@ -28,45 +106,71 @@ pub enum FontError {
     Unreadable,
 }
 
-/// The embedded font, in both weights.
+/// The embedded fonts, each family in both weights.
 #[derive(Clone, Copy)]
 pub struct Fonts {
-    regular: FontRef<'static>,
-    bold: FontRef<'static>,
+    faces: [FontRef<'static>; 6],
 }
 
 impl std::fmt::Debug for Fonts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Fonts(Noto Sans)")
+        f.write_str("Fonts(Noto Sans, Noto Sans Arabic, Noto Sans Hebrew)")
     }
 }
 
 impl Fonts {
-    /// Noto Sans Regular and Bold, checked to cover the required text (`required`).
+    /// The embedded fonts: Noto Sans Regular and Bold, checked to cover
+    /// the required text (`required`), then Noto Sans Arabic and Hebrew,
+    /// checked to cover their letters, marks and digits.
     pub fn noto_sans() -> Result<Self, FontError> {
-        let regular = FontRef::from_index(REGULAR, 0).ok_or(FontError::Unreadable)?;
-        let bold = FontRef::from_index(BOLD, 0).ok_or(FontError::Unreadable)?;
-        let fonts = Self { regular, bold };
-        for weight in [Weight::Regular, Weight::Bold] {
-            let font = fonts.get(weight);
-            if font.metrics(&[]).units_per_em == 0 || required().any(|c| font.charmap().map(c) == 0)
-            {
-                return Err(FontError::Unreadable);
+        let mut faces = [FontRef::from_index(REGULAR, 0).ok_or(FontError::Unreadable)?; 6];
+        for family in Family::ALL {
+            for weight in [Weight::Regular, Weight::Bold] {
+                let face = Face { family, weight };
+                faces[face.index()] =
+                    FontRef::from_index(face.data(), 0).ok_or(FontError::Unreadable)?;
+            }
+        }
+        let fonts = Self { faces };
+        for family in Family::ALL {
+            for weight in [Weight::Regular, Weight::Bold] {
+                let font = fonts.face(Face { family, weight });
+                let mut required: Box<dyn Iterator<Item = char>> = match family {
+                    Family::Latin => Box::new(required()),
+                    Family::Arabic => Box::new(required_arabic()),
+                    Family::Hebrew => Box::new(required_hebrew()),
+                };
+                if font.metrics(&[]).units_per_em == 0
+                    || required.any(|c| font.charmap().map(c) == 0)
+                {
+                    return Err(FontError::Unreadable);
+                }
             }
         }
         Ok(fonts)
     }
 
+    /// Noto Sans in `weight`: the renderer's own font, whose metrics set
+    /// the lines.
     pub(crate) fn get(&self, weight: Weight) -> FontRef<'static> {
-        match weight {
-            Weight::Regular => self.regular,
-            Weight::Bold => self.bold,
-        }
+        self.face(Face::latin(weight))
     }
 
-    /// Whether `c` has a glyph in `weight`.
+    pub(crate) fn face(&self, face: Face) -> FontRef<'static> {
+        self.faces[face.index()]
+    }
+
+    /// Whether `c` has a glyph in `weight`, in any embedded font.
     pub fn has_glyph(&self, c: char, weight: Weight) -> bool {
-        self.get(weight).charmap().map(c) != 0
+        Family::ALL.iter().any(|family| {
+            self.face(Face {
+                family: *family,
+                weight,
+            })
+            .charmap()
+            .map(c)
+                != 0
+        })
     }
 }
 
@@ -81,6 +185,24 @@ pub(crate) fn required() -> impl Iterator<Item = char> {
         .chain(range(0xA0, 0xFF).filter(|c| *c != '\u{AD}'))
         .chain(range(0x100, 0x17F))
         .chain("‘’‚“”„‹›‐‑–—…€\u{202F}\u{2009}−•·".chars())
+}
+
+/// What Noto Sans Arabic must draw in both weights: the letters, the
+/// harakat, the Arabic-Indic digits and the Arabic comma, semicolon and
+/// question mark.
+pub(crate) fn required_arabic() -> impl Iterator<Item = char> {
+    range(0x621, 0x63A)
+        .chain(range(0x640, 0x652))
+        .chain(range(0x660, 0x669))
+        .chain("\u{60C}\u{61B}\u{61F}".chars())
+}
+
+/// What Noto Sans Hebrew must draw in both weights: the letters, the
+/// points, maqaf, geresh and gershayim.
+pub(crate) fn required_hebrew() -> impl Iterator<Item = char> {
+    range(0x5D0, 0x5EA)
+        .chain(range(0x5B0, 0x5BE))
+        .chain("\u{5BF}\u{5C1}\u{5C2}\u{5C7}\u{5F3}\u{5F4}".chars())
 }
 
 #[cfg(test)]
@@ -110,6 +232,42 @@ mod tests {
                 u32::from(c)
             );
         }
+    }
+
+    #[test]
+    fn the_arabic_and_hebrew_fonts_cover_their_scripts_in_both_weights() {
+        let fonts = Fonts::noto_sans().unwrap();
+        for weight in [Weight::Regular, Weight::Bold] {
+            for (family, text) in [
+                (Family::Arabic, required_arabic().collect::<Vec<_>>()),
+                (Family::Hebrew, required_hebrew().collect::<Vec<_>>()),
+            ] {
+                let face = Face { family, weight };
+                let missing: Vec<String> = text
+                    .iter()
+                    .filter(|c| fonts.face(face).charmap().map(**c) == 0)
+                    .map(|c| format!("U+{:04X}", u32::from(*c)))
+                    .collect();
+                assert!(missing.is_empty(), "{face:?}: {missing:?}");
+                // A character of the script is a glyph of the renderer.
+                assert!(fonts.has_glyph(text[0], weight));
+            }
+        }
+    }
+
+    #[test]
+    fn the_fallback_notices_are_the_upstream_licences() {
+        assert!(NOTO_SANS_ARABIC_NOTICE.starts_with(
+            "Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)"
+        ));
+        assert!(NOTO_SANS_HEBREW_NOTICE.starts_with(
+            "Copyright 2022 The Noto Project Authors (https://github.com/notofonts/hebrew)"
+        ));
+        for notice in [NOTO_SANS_ARABIC_NOTICE, NOTO_SANS_HEBREW_NOTICE] {
+            assert!(notice.contains("SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007"));
+        }
+        assert_eq!(NOTO_SANS_ARABIC_VERSION, "2.013");
+        assert_eq!(NOTO_SANS_HEBREW_VERSION, "3.001");
     }
 
     #[test]
