@@ -947,6 +947,7 @@ pub struct Targets {
     revision: Option<u64>,
     entries: Vec<TargetEntry>,
     drawings: Vec<DrawingArea>,
+    fallbacks: Vec<(String, manyui_core::InstrumentKind)>,
 }
 
 impl Targets {
@@ -956,7 +957,25 @@ impl Targets {
             revision,
             entries,
             drawings: Vec::new(),
+            fallbacks: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_fallbacks(
+        mut self,
+        fallbacks: Vec<(String, manyui_core::InstrumentKind)>,
+    ) -> Self {
+        self.fallbacks = fallbacks;
+        self
+    }
+
+    /// The instruments of this frame drawn as their text equivalent in a
+    /// box (MUI-056), in document order: the widget ID (public) and the
+    /// kind, never a text, so that the host can log them. An instrument
+    /// falls back when this version does not draw its kind, or when the
+    /// column is narrower than its minimum width.
+    pub fn instrument_fallbacks(&self) -> &[(String, manyui_core::InstrumentKind)] {
+        &self.fallbacks
     }
 
     pub(crate) fn with_drawings(mut self, drawings: Vec<DrawingArea>) -> Self {

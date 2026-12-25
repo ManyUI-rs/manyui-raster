@@ -144,7 +144,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "manyui-core"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=ccb18aa9af205852c39305a19b3fbf42455efac7#ccb18aa9af205852c39305a19b3fbf42455efac7"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=802f647972f6be9d8ee819eb995c3bce55cbd2ef#802f647972f6be9d8ee819eb995c3bce55cbd2ef"
 dependencies = [
  "zeroize",
 ]
@@ -152,7 +152,7 @@ dependencies = [
 [[package]]
 name = "manyui-gate"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=ccb18aa9af205852c39305a19b3fbf42455efac7#ccb18aa9af205852c39305a19b3fbf42455efac7"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=802f647972f6be9d8ee819eb995c3bce55cbd2ef#802f647972f6be9d8ee819eb995c3bce55cbd2ef"
 dependencies = [
  "manyui-core",
 ]

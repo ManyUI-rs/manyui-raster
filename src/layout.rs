@@ -19,6 +19,7 @@
 //! Trees, tables and tiles are laid out in `collections`.
 
 mod collections;
+pub(crate) mod instruments;
 
 use manyui_core::{
     elapsed_text_with, escape_untrusted, filter_text_with, link_text, pager_text, progress_amount,
@@ -86,10 +87,15 @@ pub(crate) struct Metrics {
     pub small: u16,
     pub heading: u16,
     pub title: u16,
+    /// An instrument's large digits (MUI-056): 56 px at scale 1.
+    pub digits: u16,
     pub body_line: LineMetrics,
     pub small_line: LineMetrics,
     pub heading_line: LineMetrics,
     pub title_line: LineMetrics,
+    pub digits_line: LineMetrics,
+    /// The display's text scale as a factor.
+    pub factor: f32,
     /// The spacing unit: half a body size.
     pub unit: i32,
     pub border: i32,
@@ -104,15 +110,19 @@ impl Metrics {
         let small = size(14);
         let heading = size(21);
         let title = size(28);
+        let digits = size(56);
         Self {
             body,
             small,
             heading,
             title,
+            digits,
             body_line: engine.metrics(Weight::Regular, body),
             small_line: engine.metrics(Weight::Regular, small),
             heading_line: engine.metrics(Weight::Bold, heading),
             title_line: engine.metrics(Weight::Bold, title),
+            digits_line: engine.metrics(Weight::Bold, digits),
+            factor: scale.factor(),
             unit: scale.px(9),
             border: scale.px(1).max(1),
             ring: scale.px(2).max(2),
@@ -320,6 +330,9 @@ pub(crate) struct Plan {
     pub boxes: Vec<PlanBox>,
     /// Every drawing area, in document order.
     pub drawings: Vec<PlanDrawing>,
+    /// Every instrument drawn as its text equivalent instead (MUI-056), in
+    /// document order: its widget ID and kind.
+    pub fallbacks: Vec<(String, manyui_core::InstrumentKind)>,
     /// Every masked field's box, in canvas coordinates when fixed or
     /// content coordinates otherwise: (fixed, x, y, w, h).
     #[cfg(test)]
@@ -461,6 +474,7 @@ struct Builder<'a, 'l> {
     tiles_h: i32,
     boxes: Vec<PlanBox>,
     drawings: Vec<PlanDrawing>,
+    fallbacks: Vec<(String, manyui_core::InstrumentKind)>,
     #[cfg(test)]
     secrets: Vec<(bool, i32, i32, i32, i32)>,
     #[cfg(test)]
@@ -483,7 +497,9 @@ impl Builder<'_, '_> {
     }
 
     fn line_metrics(&self, size: u16) -> LineMetrics {
-        if size == self.m.title {
+        if size == self.m.digits {
+            self.m.digits_line
+        } else if size == self.m.title {
             self.m.title_line
         } else if size == self.m.heading {
             self.m.heading_line
@@ -671,6 +687,15 @@ impl Builder<'_, '_> {
             Widget::Drawing {
                 id, name, strokes, ..
             } => self.drawing(id, name, strokes)?,
+            Widget::Instrument {
+                id,
+                kind,
+                name,
+                text,
+                display,
+                ranges,
+                traits,
+            } => self.instrument(id, *kind, (name, text, display.as_deref()), ranges, traits)?,
             Widget::Slot { id } => {
                 let slots = self.slots;
                 let Some(index) = slots.iter().position(|slot| slot.id == *id) else {
@@ -1132,6 +1157,7 @@ pub(crate) fn plan<'f>(
         tiles_h,
         boxes: Vec::new(),
         drawings: Vec::new(),
+        fallbacks: Vec::new(),
         #[cfg(test)]
         secrets: Vec::new(),
         #[cfg(test)]
@@ -1374,6 +1400,7 @@ pub(crate) fn plan<'f>(
         targets: builder.targets,
         boxes: builder.boxes,
         drawings: builder.drawings,
+        fallbacks: builder.fallbacks,
         #[cfg(test)]
         secrets: builder.secrets,
         #[cfg(test)]

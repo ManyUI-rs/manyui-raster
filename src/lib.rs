@@ -58,6 +58,15 @@
 //! each area was drawn, so that a host turns pen positions over the frame
 //! on screen into the area's own coordinates ([`DrawingArea::locate`]).
 
+//! # Instruments (MUI-056)
+//!
+//! A `Widget::Instrument` of a stage-1 kind is drawn natively from its
+//! traits, as shapes in the scheme's colours: ranges by role and by shape
+//! (solid, dashed, thick), limits as marks, the value always as text too,
+//! then the host's text equivalent. One that cannot be drawn is shown as
+//! its text equivalent in a box and listed in
+//! [`Targets::instrument_fallbacks`]; the frame is never refused for it.
+//!
 //! # Drawn is not presented
 //!
 //! The same rule as the cells: a [`ControllerGate`] (from `manyui-gate`)
@@ -103,6 +112,8 @@ mod access_tests;
 mod collection_tests;
 #[cfg(test)]
 mod drawing_tests;
+#[cfg(test)]
+mod instrument_tests;
 #[cfg(test)]
 mod missing_tests;
 #[cfg(test)]
@@ -586,6 +597,7 @@ impl GraphicalRenderer {
             entries,
         )
         .with_drawings(drawings)
+        .with_fallbacks(plan.fallbacks.clone())
     }
 
     /// Lay `document` out with `controller`, a copy the gate lent, and
