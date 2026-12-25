@@ -263,3 +263,33 @@ fn a_masked_fields_label_is_never_replaced() {
     pixels(&mut renderer, field("Mot de passe"));
     pixels(&mut renderer, text("漢"));
 }
+
+#[test]
+fn in_a_composite_text_the_offset_counts_within_the_text_drawn() {
+    // A check is drawn as its label, the host's separator and its state:
+    // a cluster of the separator is counted from the start of that text,
+    // the label as prepared (a right-to-left label in its isolate)
+    // included. A cluster of the label itself is counted in the label.
+    let mut renderer = renderer(MissingGlyphs::Refuse);
+    let check = |label: &str| {
+        screen(vec![Widget::Check {
+            id: "c".into(),
+            label: label.into(),
+            state: manyui_core::CheckState::Passed,
+        }])
+    };
+    let labels = Labels {
+        separator: " \u{4E00} ",
+        ..Labels::english()
+    };
+    let han = |offset| {
+        Err(DrawError::MissingGlyph {
+            script: "Han",
+            offset,
+        })
+    };
+    for (label, expected) in [("ab", han(3)), ("\u{5D0}", han(4)), ("a\u{6F22}", han(1))] {
+        let mut gate = ControllerGate::new(check(label)).unwrap();
+        assert_eq!(renderer.draw(&mut gate, &labels), expected, "{label:?}");
+    }
+}

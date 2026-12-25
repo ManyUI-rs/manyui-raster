@@ -255,7 +255,13 @@ pub enum DrawError {
     MissingGlyph {
         /// The Unicode name of the cluster's script.
         script: &'static str,
-        /// Where the cluster starts in its field, in scalar values.
+        /// Where the cluster starts in its field, in scalar values. For
+        /// text that is not a single field, such as a composite label
+        /// made of a label, a separator and a value, the offset counts
+        /// within the composite text drawn: its fields as prepared, with
+        /// their isolates and escapes, and the host's labels between them.
+        /// Each field is checked first, so a cluster of the field itself
+        /// still gives its offset in the field.
         offset: u32,
     },
     /// Right-to-left text or a bidirectional control character in a
