@@ -75,7 +75,7 @@ impl Face {
         }
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         let family = match self.family {
             Family::Latin => 0,
             Family::Arabic => 1,
@@ -116,6 +116,16 @@ impl std::fmt::Debug for Fonts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Fonts(Noto Sans, Noto Sans Arabic, Noto Sans Hebrew)")
     }
+}
+
+/// Whether `c` needs no glyph of its own for a font to draw its cluster: a
+/// joiner, a variation selector, the combining grapheme joiner or the soft
+/// hyphen, which the shaper hides or applies.
+fn needs_no_glyph(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0xAD | 0x34F | 0x200C..=0x200D | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF
+    )
 }
 
 impl Fonts {
@@ -171,6 +181,30 @@ impl Fonts {
             .map(c)
                 != 0
         })
+    }
+
+    /// The font that draws the whole grapheme cluster `cluster` in
+    /// `weight`: `prefer` first when given (the font of the run around it,
+    /// so that spaces and digits between Arabic words stay in the Arabic
+    /// font), then Noto Sans, Arabic and Hebrew. `None` when no embedded
+    /// font has a glyph for each of its characters (UT-14).
+    pub(crate) fn covering(
+        &self,
+        cluster: &str,
+        weight: Weight,
+        prefer: Option<Family>,
+    ) -> Option<Face> {
+        prefer
+            .into_iter()
+            .chain(Family::ALL)
+            .map(|family| Face { family, weight })
+            .find(|face| {
+                let charmap = self.face(*face).charmap();
+                cluster
+                    .chars()
+                    .filter(|c| !needs_no_glyph(*c))
+                    .all(|c| charmap.map(c) != 0)
+            })
     }
 }
 
@@ -253,6 +287,40 @@ mod tests {
                 assert!(fonts.has_glyph(text[0], weight));
             }
         }
+    }
+
+    #[test]
+    fn a_cluster_takes_the_first_face_that_covers_all_of_it() {
+        let fonts = Fonts::noto_sans().unwrap();
+        let face = |text: &str, prefer| fonts.covering(text, Weight::Regular, prefer);
+        let latin = Some(Face {
+            family: Family::Latin,
+            weight: Weight::Regular,
+        });
+        let arabic = Some(Face {
+            family: Family::Arabic,
+            weight: Weight::Regular,
+        });
+        let hebrew = Some(Face {
+            family: Family::Hebrew,
+            weight: Weight::Regular,
+        });
+        assert_eq!(face("e\u{301}", None), latin);
+        // A base and its marks stay in one font: shin with its dot and a
+        // vowel, beh with a fatha.
+        assert_eq!(face("\u{5E9}\u{5C1}\u{5B8}", None), hebrew);
+        assert_eq!(face("\u{628}\u{64E}", None), arabic);
+        // Common characters follow the preferred font when it has them.
+        assert_eq!(face(" ", Some(Family::Arabic)), arabic);
+        assert_eq!(face(" ", Some(Family::Hebrew)), hebrew);
+        // Noto Sans Hebrew has no digits: they fall back to Noto Sans.
+        assert_eq!(face("1", Some(Family::Hebrew)), latin);
+        assert_eq!(face("\u{660}", Some(Family::Latin)), arabic);
+        // Joiners and variation selectors need no glyph of their own.
+        assert_eq!(face("\u{644}\u{200D}", None), arabic);
+        // No embedded font draws CJK or emoji (UT-33 (C)).
+        assert_eq!(face("\u{65E5}", None), None);
+        assert_eq!(face("\u{1F600}", None), None);
     }
 
     #[test]

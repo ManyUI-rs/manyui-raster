@@ -559,7 +559,14 @@ impl RasterController {
         self.reveal
     }
 
-    /// The widget ID of the focused text entry (MUI-048).
+    /// The widget ID of the focused text entry (MUI-048), or `None`.
+    ///
+    /// This is the platform's switch for text input: while it names an
+    /// entry, the platform enables its input method and sends typed and
+    /// committed text as [`RasterKey::Edit`]`(TextEdit::Insert)`, right-to-
+    /// left text and bidirectional marks included (MUI-057); otherwise it
+    /// turns the input method off and decodes keys as navigation. It stays
+    /// public for that reason.
     pub fn focused_entry(&self) -> Option<&str> {
         match self.zone {
             Zone::Entry(at) => self.entries.get(at).map(|entry| entry.id.as_str()),

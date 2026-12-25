@@ -229,6 +229,7 @@ fn trees_tables_and_tiles_are_drawn_whole() {
 #[test]
 fn text_that_cannot_be_drawn_refuses_the_whole_frame() {
     let mut renderer = renderer(Style::light());
+    renderer.set_missing_glyphs(crate::MissingGlyphs::Refuse);
     let mut gate = shown(&mut renderer, files(3, 0, 3, 1, None));
     let before = renderer.pixels().to_vec();
     let mut bad = files(3, 0, 3, 2, None);
@@ -243,31 +244,43 @@ fn text_that_cannot_be_drawn_refuses_the_whole_frame() {
     }
     gate.replace_document(bad);
     let error = renderer.draw(&mut gate, &Labels::english()).unwrap_err();
-    assert_eq!(error, DrawError::MissingGlyph);
-    assert!(renderer.pixels() == before.as_slice());
-    // A line feed in a cell is refused too: rows are one line.
-    let mut renderer = renderer_at(Style::light(), WIDTH, HEIGHT);
-    let table = Document::new(
-        "lf".into(),
-        "T".into(),
-        Widget::Table {
-            id: "t".into(),
-            columns: vec![column("Nom", Align::Start)],
-            sort: None,
-            rows: vec![TableRow {
-                id: "a".into(),
-                cells: vec!["deux\nlignes".into()],
-            }],
-            window: None,
-            focused: None,
-        },
-    )
-    .unwrap();
-    let mut gate = ControllerGate::new(table).unwrap();
     assert_eq!(
-        renderer.draw(&mut gate, &Labels::english()),
-        Err(DrawError::ControlCharacter)
+        error,
+        DrawError::MissingGlyph {
+            script: "Common",
+            offset: 0
+        }
     );
+    assert!(!format!("{error:?}").contains("SECRET-MARKER"));
+    assert!(renderer.pixels() == before.as_slice());
+    // A line feed in a cell is drawn as its escape (MUI-057, UT-02):
+    // rows are one line.
+    let table = |cell: &str| {
+        Document::new(
+            "lf".into(),
+            "T".into(),
+            Widget::Table {
+                id: "t".into(),
+                columns: vec![column("Nom", Align::Start)],
+                sort: None,
+                rows: vec![TableRow {
+                    id: "a".into(),
+                    cells: vec![cell.into()],
+                }],
+                window: None,
+                focused: None,
+            },
+        )
+        .unwrap()
+    };
+    let pixels = |document: Document| {
+        let mut renderer = renderer_at(Style::light(), WIDTH, HEIGHT);
+        let mut gate = ControllerGate::new(document).unwrap();
+        let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+        gate.presented(token).unwrap();
+        renderer.pixels().to_vec()
+    };
+    assert!(pixels(table("deux\nlignes")) == pixels(table("deux<LF>lignes")));
 }
 
 #[test]

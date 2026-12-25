@@ -437,11 +437,12 @@ fn a_private_frame_leaves_no_tree_and_a_refused_frame_keeps_the_last() {
         "Install".into(),
         Widget::Text {
             id: "t".into(),
-            text: "\u{202e}bad".into(),
+            text: "bad \u{1F600}".into(),
         },
     )
     .unwrap();
     gate.replace_document(bad);
+    renderer.set_missing_glyphs(crate::MissingGlyphs::Refuse);
     assert!(renderer.draw(&mut gate, &Labels::english()).is_err());
     assert_eq!(*renderer.accessibility(), before);
 }

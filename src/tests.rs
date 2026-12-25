@@ -120,14 +120,18 @@ fn refusals_leave_the_canvas_and_the_pending_frame_as_they_were() {
         )
     };
     let slot = screen("slot", vec![Widget::Slot { id: "key".into() }], vec![]);
+    // A refusal names the script and the offset, never the text (UT-14a).
+    let missing = DrawError::MissingGlyph {
+        script: "Han",
+        offset: 14,
+    };
     let cases = [
-        (text("✓ SECRET-MARKER"), DrawError::MissingGlyph),
-        (text("SECRET-MARKER שלום"), DrawError::Bidirectional),
-        (text("SECRET-MARKER\u{1B}[2J"), DrawError::ControlCharacter),
+        (text("SECRET-MARKER 漢"), missing),
         (slot, DrawError::OnScreenOnly),
     ];
     for (document, expected) in cases {
         let mut renderer = renderer(Style::light());
+        renderer.set_missing_glyphs(MissingGlyphs::Refuse);
         let mut gate = shown(&mut renderer, disks(2));
         let before = renderer.pixels().to_vec();
         let pending = renderer.draw(&mut gate, &Labels::english()).unwrap();
@@ -140,6 +144,38 @@ fn refusals_leave_the_canvas_and_the_pending_frame_as_they_were() {
         // refused draw: no stale frame can be committed either way.
         assert_eq!(gate.presented(pending), Err(GateError::StaleFrame));
     }
+}
+
+#[test]
+fn right_to_left_text_and_controls_are_drawn_since_mui_057() {
+    let text = |text: &str| {
+        screen(
+            "text",
+            vec![Widget::Text {
+                id: "t".into(),
+                text: text.into(),
+            }],
+            vec![],
+        )
+    };
+    let pixels = |document: Document| {
+        let mut renderer = renderer(Style::light());
+        let mut gate = ControllerGate::new(document).unwrap();
+        let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+        gate.presented(token).unwrap();
+        renderer.pixels().to_vec()
+    };
+    // Right-to-left letters and formatting characters are applied, never
+    // refused; a control is drawn as its visible escape (UT-02).
+    for document in [
+        text("Disque שלום"),
+        text("\u{627}\u{644}\u{639}\u{631}\u{628}\u{64A}\u{629} 2026"),
+        text("abc \u{202E}def"),
+    ] {
+        pixels(document);
+    }
+    assert!(pixels(text("a\u{1B}[2J")) == pixels(text("a<ESC>[2J")));
+    assert!(pixels(text("a\u{1B}[2J")) != pixels(text("a[2J")));
 }
 
 #[test]

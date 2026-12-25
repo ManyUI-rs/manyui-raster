@@ -79,23 +79,29 @@ impl Builder<'_, '_> {
             return Ok(());
         };
         let (m, s) = (self.m, self.s);
+        // The label, the value and the error are fields of their own
+        // (MUI-057).
+        let literal = self.literal(widget);
+        let label = self.field(label, literal)?;
         let label = if *enabled {
-            label.clone()
+            label.into_owned()
         } else {
             format!("{label} [{}]", self.labels.unavailable)
         };
         if self.w < MIN_EMS * i32::from(m.body) {
             // The text form, as an instrument falls back to its text.
-            let text = text_entry_text(self.labels.separator, &label, value);
+            let shown = self.field_line(value, literal)?;
+            let text = text_entry_text(self.labels.separator, &label, &shown);
             let colour = if *enabled { s.text } else { s.muted };
             let lines = self.lines(Weight::Regular, m.body, &text, self.w)?;
             self.y += self.emit(lines, self.x, self.y, Weight::Regular, m.body, colour);
         } else {
             let state = (*enabled, error.is_some());
-            self.entry_box(id, (label.as_str(), value.as_str(), *caret), state)?;
+            self.entry_box(id, (label.as_str(), value.as_str(), *caret), state, literal)?;
         }
         if let Some(error) = error {
-            self.entry_error(error)?;
+            let error = self.field(error, literal)?;
+            self.entry_error(&error)?;
         }
         self.y += m.unit;
         Ok(())
@@ -110,6 +116,7 @@ impl Builder<'_, '_> {
         id: &str,
         (label, value, caret): (&str, &str, u32),
         (enabled, invalid): (bool, bool),
+        literal: bool,
     ) -> Result<(), DrawError> {
         let (m, s) = (self.m, self.s);
         let colour = if enabled { s.text } else { s.muted };
@@ -118,7 +125,7 @@ impl Builder<'_, '_> {
         self.y += self.emit(lines, self.x, self.y, Weight::Regular, m.body, colour);
         let run = self
             .engine
-            .run(Weight::Regular, m.body, value)
+            .run(Weight::Regular, m.body, value, literal)
             .map_err(text_error)?;
         let line = m.body_line.height;
         let h = line + m.unit;

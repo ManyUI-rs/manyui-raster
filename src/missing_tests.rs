@@ -1,7 +1,8 @@
-//! Characters the embedded font cannot draw: the whole frame is refused
-//! by default; a host that opts in gets one replacement character per
-//! missing character, U+FFFD, everywhere but in a masked field's label and
-//! a private draw.
+//! Grapheme clusters no embedded font draws: by default one replacement
+//! character, U+FFFD, per cluster, everywhere but in a masked field's
+//! label and a private draw, which refuse; a host that opts out refuses
+//! the whole frame, naming the script and the offset (MUI-057, UT-14,
+//! UT-14a).
 
 use super::*;
 use manyui_core::{Align, Column, SecretRepeat, Shading, TableRow, Tile, Tone, TreeRow};
@@ -136,37 +137,54 @@ fn pixels(renderer: &mut GraphicalRenderer, document: Document) -> Vec<u32> {
 }
 
 #[test]
-fn by_default_a_missing_glyph_still_refuses_the_whole_frame() {
-    let mut renderer = renderer(MissingGlyphs::default());
+fn refused_a_missing_glyph_refuses_the_whole_frame_with_its_script_and_offset() {
+    let mut renderer = renderer(MissingGlyphs::Refuse);
     assert_eq!(renderer.missing_glyphs(), MissingGlyphs::Refuse);
     let before = pixels(&mut renderer, text("avant"));
-    for document in [
-        text("Fichier 漢字.txt"),
-        table("漢字.txt"),
-        screen(vec![tree_widget("漢字")]),
-        tiles("漢字"),
+    let han = |offset| {
+        Err(DrawError::MissingGlyph {
+            script: "Han",
+            offset,
+        })
+    };
+    for (document, expected) in [
+        (text("Fichier 漢字.txt"), han(8)),
+        (table("漢字.txt"), han(0)),
+        (screen(vec![tree_widget("写真 漢字")]), han(0)),
+        (tiles("a漢字"), han(1)),
+        // An emoji is of the Common script.
+        (
+            text("ok \u{1F600}"),
+            Err(DrawError::MissingGlyph {
+                script: "Common",
+                offset: 3,
+            }),
+        ),
     ] {
         let mut gate = ControllerGate::new(document).unwrap();
-        assert_eq!(
-            renderer.draw(&mut gate, &Labels::english()),
-            Err(DrawError::MissingGlyph)
-        );
+        let drawn = renderer.draw(&mut gate, &Labels::english());
+        assert_eq!(drawn, expected);
+        // The error names no text (MUI-010).
+        assert!(!format!("{drawn:?}").contains("Fichier"));
         assert_eq!(renderer.pixels(), before.as_slice());
     }
 }
 
 #[test]
-fn opted_in_each_missing_character_is_one_replacement_character() {
-    // A missing character, with its combining mark or joined emoji, is
-    // one replacement character: drawn exactly as U+FFFD would be.
+fn by_default_each_missing_grapheme_cluster_is_one_replacement_character() {
+    // A missing cluster, a base with its combining mark or an emoji ZWJ
+    // sequence, is one replacement character: drawn exactly as U+FFFD
+    // would be.
+    assert_eq!(MissingGlyphs::default(), MissingGlyphs::Replace);
     let cases = [
         ("Fichier 漢字.txt", format!("Fichier {R}{R}.txt")),
         ("a漢\u{301}b", format!("a{R}b")),
         ("👩\u{200D}💻 code", format!("{R} code")),
+        ("\u{1F1EB}\u{1F1F7} drapeau", format!("{R} drapeau")),
     ];
     for (missing, replaced) in cases {
-        let mut a = renderer(MissingGlyphs::Replace);
-        let mut b = renderer(MissingGlyphs::Replace);
+        let mut a = renderer(MissingGlyphs::default());
+        let mut b = renderer(MissingGlyphs::default());
         assert_eq!(
             pixels(&mut a, text(missing)),
             pixels(&mut b, text(&replaced)),
@@ -204,17 +222,21 @@ fn opted_in_rows_cells_and_tile_labels_are_replaced_and_cut_alike() {
 }
 
 #[test]
-fn other_refusals_are_unchanged_when_opted_in() {
-    let mut renderer = renderer(MissingGlyphs::Replace);
-    for (document, expected) in [
-        (text("漢 שלום"), DrawError::Bidirectional),
-        (text("abc \u{202E}def"), DrawError::Bidirectional),
-        (text("漢\u{1B}[2J"), DrawError::ControlCharacter),
-        (table("a\nb"), DrawError::ControlCharacter),
-    ] {
-        let mut gate = ControllerGate::new(document).unwrap();
-        assert_eq!(renderer.draw(&mut gate, &Labels::english()), Err(expected));
+fn right_to_left_text_and_controls_are_drawn_beside_replacements() {
+    // Since MUI-057 none of these refuses: right-to-left text is drawn,
+    // formatting characters applied and controls escaped.
+    let cases = [
+        (text("x漢 שלום"), text(&format!("x{R} שלום"))),
+        (text("漢\u{1B}[2J"), text(&format!("{R}<ESC>[2J"))),
+        (table("a\nb"), table("a<LF>b")),
+    ];
+    for (missing, replaced) in cases {
+        let mut a = renderer(MissingGlyphs::Replace);
+        let mut b = renderer(MissingGlyphs::Replace);
+        assert!(pixels(&mut a, missing) == pixels(&mut b, replaced));
     }
+    let mut renderer = renderer(MissingGlyphs::Replace);
+    pixels(&mut renderer, text("abc \u{202E}def"));
 }
 
 #[test]
@@ -232,7 +254,10 @@ fn a_masked_fields_label_is_never_replaced() {
     let mut gate = ControllerGate::new(field("Mot de passe 漢")).unwrap();
     assert_eq!(
         renderer.draw(&mut gate, &Labels::english()),
-        Err(DrawError::MissingGlyph)
+        Err(DrawError::MissingGlyph {
+            script: "Han",
+            offset: 13
+        })
     );
     // The rest of the screen is still replaced afterwards.
     pixels(&mut renderer, field("Mot de passe"));

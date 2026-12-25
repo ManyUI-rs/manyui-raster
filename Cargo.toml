@@ -21,9 +21,25 @@ include = ["src/**", "tests/**", "fonts/**", "Cargo.toml", "README.md", "LICENSE
 # ManyUI-rs (MIT), pinned by revision.
 manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "d615274c5b816149019d037d12a17a90b8d2856f" }
 manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "d615274c5b816149019d037d12a17a90b8d2856f" }
-# Apache-2.0 OR MIT: shaping (GPOS kerning, marks), hinting through
-# skrifa, and glyph rasterisation.
+# Each text field prepared as the text renderers prepare it (MUI-057):
+# controls escaped, the field wrapped in a bidirectional isolate. Only its
+# `bidi` module is used; no terminal crate comes with it.
+manyui-cli = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "d615274c5b816149019d037d12a17a90b8d2856f" }
+# Apache-2.0 OR MIT: hinting through skrifa and glyph rasterisation of
+# the glyph IDs and positions harfrust gives.
 swash = "=0.2.10"
+# MIT: shaping, a port of HarfBuzz, for every script, Latin included
+# (MUI-057, UT-33). 0.12 reads fonts with read-fonts 0.41, as swash's
+# skrifa does, so the graph holds one font parser.
+harfrust = "=0.12.0"
+# MIT OR Apache-2.0: UAX #9 levels and visual order (MUI-057, UT-10, UT-11);
+# the version manyui-core uses.
+unicode-bidi = "0.3.18"
+# MIT OR Apache-2.0: the script of each grapheme cluster, to split runs.
+unicode-script = "0.5.9"
+# MIT OR Apache-2.0: grapheme clusters, so that a base and its marks share
+# a font and a replacement; already in the lock through manyui-core.
+unicode-segmentation = "1.12"
 # Apache-2.0 OR MIT: antialiased shapes (marks, dots, rounded boxes);
 # already used by swash.
 zeno = "0.3.3"

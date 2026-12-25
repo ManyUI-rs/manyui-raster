@@ -1,8 +1,9 @@
 //! Draws public ManyUI documents as antialiased graphics, for Linux KMS.
 //!
 //! A second renderer for the same documents as the text console and
-//! `manyui-cells`: proportional text (Noto Sans, shaped and hinted by
-//! `swash`), a header, a centred content column, list rows and buttons
+//! `manyui-cells`: proportional text in both directions (Noto Sans, with
+//! Noto Sans Arabic and Hebrew as fallbacks, shaped by `harfrust`, hinted
+//! and rasterised by `swash`), a header, a centred content column, list rows and buttons
 //! with a focus ring, progress bars and masked fields drawn as shapes, in
 //! a light or dark scheme whose contrast is checked (design
 //! `kms-graphical-renderer.md`, stage 1), trees, tables and tiles
@@ -26,20 +27,40 @@
 //! # Whole frames or nothing
 //!
 //! A frame is laid out and checked completely before any pixel changes:
-//! text the embedded font cannot draw (in a row, a header or a tile's
-//! label too), right-to-left text, or a display too small for the page
-//! refuses the frame, and the canvas is left as it was. The host then
-//! draws that screen with `manyui-cells`.
+//! a display too small for the page, or text the embedded fonts cannot
+//! draw while the host refuses it ([`MissingGlyphs::Refuse`]), refuses the
+//! frame, and the canvas is left as it was. The host then draws that
+//! screen with `manyui-cells`.
 //!
-//! # Missing glyphs (opt-in)
+//! # Text in both directions (MUI-057)
 //!
-//! A host whose text is arbitrary, such as file names, may opt in with
-//! [`GraphicalRenderer::set_missing_glyphs`]`(`[`MissingGlyphs::Replace`]`)`:
-//! each character the font lacks is then drawn as one replacement
-//! character, U+FFFD, measured and cut like any other, instead of refusing
-//! the frame. Right-to-left text and control characters are still
-//! refused, and so is a missing glyph in a masked field's label or in a
-//! private draw. The default, [`MissingGlyphs::Refuse`], never changes.
+//! Each text field is drawn as a bidirectional isolate of its first-strong
+//! direction, else the document's `dir` (UAX #9 with `unicode-bidi`), so
+//! that no field reorders another, a label or a separator; what a field
+//! leaves open is closed at its end (UT-10, UT-11). Controls are drawn as
+//! their visible escapes (`<ESC>`, `<U+0007>`), and so are the formatting
+//! characters of untrusted text and of text the host marks literal
+//! (`Document::with_literal`, UT-12, UT-13). Text is split into runs by
+//! script; each grapheme cluster takes the first embedded font whose cmap
+//! covers all of it (Noto Sans, then Noto Sans Arabic and Hebrew, the
+//! run's own font first), so a base and its marks share one font; runs are
+//! shaped with `harfrust` in the document's `lang`, Latin included, and
+//! lines are put in visual order. The layout itself is not mirrored for a
+//! right-to-left document in this version (UT-20).
+//!
+//! # Missing glyphs
+//!
+//! A grapheme cluster no embedded font draws, such as CJK or an emoji, is
+//! drawn as one replacement character, U+FFFD, measured and cut like any
+//! other ([`MissingGlyphs::Replace`], the default since MUI-057 stage 4: a
+//! breaking change). A host that must never show two names alike, such as
+//! an installer on a destructive confirmation, sets
+//! [`GraphicalRenderer::set_missing_glyphs`]`(`[`MissingGlyphs::Refuse`]`)`:
+//! the frame is then refused with [`DrawError::MissingGlyph`], which names
+//! the cluster's script and its offset in the field, never the text. A
+//! masked field's label and a private draw always refuse, and a private
+//! draw still refuses right-to-left text, formatting characters and
+//! controls (UT-15).
 //!
 //! # Trees, tables and tiles
 //!
@@ -145,6 +166,8 @@ mod instrument_tests;
 #[cfg(test)]
 mod missing_tests;
 #[cfg(test)]
+mod shaping_tests;
+#[cfg(test)]
 mod tests;
 
 pub use access::{AccessNode, AccessRect, AccessTree, Actions, Role};
@@ -221,13 +244,26 @@ pub enum DrawError {
     /// drawn now: no public document gives it; kept for hosts that match
     /// it.
     Unsupported,
-    /// Text needs a character the embedded font has no glyph for, and
-    /// the renderer refuses it: by default ([`MissingGlyphs::Refuse`]),
-    /// and always in a masked field's label and a private draw.
-    MissingGlyph,
-    /// Right-to-left text or a bidirectional control character.
+    /// A grapheme cluster no embedded font has glyphs for, and the
+    /// renderer refuses it: when the host chose [`MissingGlyphs::Refuse`],
+    /// and always in a masked field's label and a private draw (UT-14a,
+    /// UT-15). It names the cluster's script, by its Unicode name (`Han`;
+    /// `Common` for most emoji), and the offset of its first character in
+    /// the field, in scalar values as a caret counts them, never the text
+    /// itself, so that a recovery key or a disk name never reaches a log
+    /// through an error (MUI-010).
+    MissingGlyph {
+        /// The Unicode name of the cluster's script.
+        script: &'static str,
+        /// Where the cluster starts in its field, in scalar values.
+        offset: u32,
+    },
+    /// Right-to-left text or a bidirectional control character in a
+    /// private draw (UT-15). Public text is drawn in both directions since
+    /// MUI-057 and never gives it.
     Bidirectional,
-    /// A control character other than a line feed.
+    /// A control character in a private draw (UT-15). Public text shows
+    /// controls as visible escapes since MUI-057 and never gives it.
     ControlCharacter,
     /// The display is too small for the page: the column, the footer, the
     /// buttons or the content area do not fit.
@@ -871,7 +907,11 @@ fn paint_op(
         } => {
             let baseline = baseline + dy;
             for glyph in &line.glyphs {
-                let mask = engine.glyph(*weight, *size, glyph.id);
+                let face = font::Face {
+                    family: glyph.family,
+                    weight: *weight,
+                };
+                let mask = engine.glyph(face, *size, glyph.id);
                 if mask.width == 0 || mask.height == 0 {
                     continue;
                 }

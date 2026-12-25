@@ -23,9 +23,13 @@ mod collections;
 pub(crate) mod instruments;
 pub(crate) mod text_entry;
 
+use std::borrow::Cow;
+
+use manyui_cli::bidi;
 use manyui_core::{
-    elapsed_text_with, escape_untrusted, filter_text_with, link_text, pager_text, progress_amount,
-    status_text, CheckState, Choice, Document, Labels, SecretRepeat, StepState, Stroke, Widget,
+    elapsed_text_with, filter_text_with, link_text, pager_text, progress_amount, status_text,
+    CheckState, Choice, Document, FilterOption, Labels, LinkTarget, SecretRepeat, StepState,
+    Stroke, Widget,
 };
 
 use crate::controller::{EntryHit, EntryScroll, Target, Zone};
@@ -361,9 +365,34 @@ pub(crate) struct Plan {
     pub hidden: Vec<usize>,
 }
 
+/// One field of host text as it is drawn (MUI-057): checked while the
+/// renderer refuses missing glyphs, so that a refusal gives the offset in
+/// the field itself, then prepared as the text renderers prepare it, its
+/// controls escaped (and, when `literal`, its formatting characters too,
+/// UT-13), in an isolate of its first-strong direction, else `base`
+/// (UT-05, UT-10, UT-11). Fields joined into one text, such as a label, a
+/// separator and a value, are each prepared first, so that none reorders
+/// another. A line feed breaks the line when `breaks`; otherwise it is
+/// escaped, as in a cell or a label.
+pub(crate) fn field<'t>(
+    engine: &TextEngine,
+    base: manyui_core::Direction,
+    text: &'t str,
+    (literal, breaks): (bool, bool),
+) -> Result<Cow<'t, str>, DrawError> {
+    engine.check_field(text).map_err(text_error)?;
+    let field = bidi::Field {
+        base,
+        literal,
+        breaks,
+        placeholders: false,
+    };
+    Ok(bidi::prepare(text, field))
+}
+
 pub(crate) fn text_error(issue: TextIssue) -> DrawError {
     match issue {
-        TextIssue::Glyph => DrawError::MissingGlyph,
+        TextIssue::Glyph { script, offset } => DrawError::MissingGlyph { script, offset },
         TextIssue::Bidi => DrawError::Bidirectional,
         TextIssue::Control => DrawError::ControlCharacter,
     }
@@ -409,13 +438,26 @@ pub(crate) fn buttons(document: &Document) -> Vec<String> {
     }
 }
 
-/// The text of a choice drawn as a button or a row.
-fn choice_text(choice: &Choice, labels: &Labels<'_>) -> String {
-    if choice.enabled {
-        choice.label.clone()
+/// The text of a choice drawn as a button or a row, its label prepared
+/// as a field (see [`field`]).
+fn choice_text(
+    engine: &TextEngine,
+    document: &Document,
+    choice: &Choice,
+    labels: &Labels<'_>,
+) -> Result<String, DrawError> {
+    let literal = document.is_literal(&choice.id);
+    let label = field(
+        engine,
+        document.base_direction(),
+        &choice.label,
+        (literal, true),
+    )?;
+    Ok(if choice.enabled {
+        label.into_owned()
     } else {
-        format!("{} [{}]", choice.label, labels.unavailable)
-    }
+        format!("{label} [{}]", labels.unavailable)
+    })
 }
 
 /// The candidate buttons, if they are short actions that fit one row of
@@ -437,7 +479,7 @@ fn fitting_buttons(
         let Some(choice) = choices.iter().find(|choice| &choice.id == id) else {
             return Ok(Vec::new());
         };
-        let text = choice_text(choice, labels);
+        let text = choice_text(engine, document, choice, labels)?;
         if text.contains('\n') {
             return Ok(Vec::new());
         }
@@ -508,6 +550,55 @@ struct Builder<'a, 'l> {
 }
 
 impl Builder<'_, '_> {
+    /// One field of the document as drawn (see [`field`]).
+    fn field<'t>(&self, text: &'t str, literal: bool) -> Result<Cow<'t, str>, DrawError> {
+        field(
+            self.engine,
+            self.document.base_direction(),
+            text,
+            (literal, true),
+        )
+    }
+
+    /// One field drawn on one line, such as a cell: a line feed in it is
+    /// escaped.
+    fn field_line<'t>(&self, text: &'t str, literal: bool) -> Result<Cow<'t, str>, DrawError> {
+        field(
+            self.engine,
+            self.document.base_direction(),
+            text,
+            (literal, false),
+        )
+    }
+
+    /// An instrument's trait with each text in it prepared as a field
+    /// drawn on one line; keywords, which are left to right and hold no
+    /// control, are unchanged.
+    fn trait_field(
+        &self,
+        value: &manyui_core::TraitValue,
+        literal: bool,
+    ) -> Result<manyui_core::TraitValue, DrawError> {
+        use manyui_core::TraitValue;
+        Ok(match value {
+            TraitValue::Text(text) => {
+                TraitValue::Text(self.field_line(text, literal)?.into_owned())
+            }
+            TraitValue::Array(values) => TraitValue::Array(
+                values
+                    .iter()
+                    .map(|value| self.trait_field(value, literal))
+                    .collect::<Result<_, DrawError>>()?,
+            ),
+            other => other.clone(),
+        })
+    }
+
+    /// Whether the host marks `widget` literal (UT-13).
+    fn literal(&self, widget: &Widget) -> bool {
+        self.document.is_literal(widget.id())
+    }
+
     fn lines(
         &mut self,
         weight: Weight,
@@ -588,26 +679,39 @@ impl Builder<'_, '_> {
 
     fn widget_ops(&mut self, widget: &Widget) -> Result<(), DrawError> {
         let (body, s, labels) = (self.m.body, self.s, self.labels);
+        let literal = self.literal(widget);
         match widget {
             Widget::Group {
                 label, children, ..
             } => {
                 if !label.is_empty() {
-                    self.paragraph(label, Weight::Bold, self.m.heading, s.text)?;
+                    let label = self.field(label, literal)?;
+                    self.paragraph(&label, Weight::Bold, self.m.heading, s.text)?;
                 }
                 for child in children {
                     self.widget(child)?;
                 }
             }
-            Widget::Text { text, .. } => self.paragraph(text, Weight::Regular, body, s.text)?,
-            Widget::Muted { text, .. } => self.paragraph(text, Weight::Regular, body, s.muted)?,
-            Widget::Warning { text, .. } => self.warning(text)?,
+            Widget::Text { text, .. } => {
+                let text = self.field(text, literal)?;
+                self.paragraph(&text, Weight::Regular, body, s.text)?;
+            }
+            Widget::Muted { text, .. } => {
+                let text = self.field(text, literal)?;
+                self.paragraph(&text, Weight::Regular, body, s.muted)?;
+            }
+            Widget::Warning { text, .. } => {
+                let text = self.field(text, literal)?;
+                self.warning(&text)?;
+            }
             Widget::Field { label, value, .. } => {
+                let label = self.field(label, literal)?;
+                let value = self.field(value.display(labels), literal)?;
                 let label_w = self.w * 2 / 5;
                 let value_x = self.x + label_w + self.m.unit;
                 let value_w = self.w - label_w - self.m.unit;
-                let left = self.lines(Weight::Regular, body, label, label_w)?;
-                let right = self.lines(Weight::Regular, body, value.display(labels), value_w)?;
+                let left = self.lines(Weight::Regular, body, &label, label_w)?;
+                let right = self.lines(Weight::Regular, body, &value, value_w)?;
                 let a = self.emit(left, self.x, self.y, Weight::Regular, body, s.muted);
                 let b = self.emit(right, value_x, self.y, Weight::Regular, body, s.text);
                 self.y += a.max(b) + self.m.unit / 2;
@@ -619,6 +723,7 @@ impl Builder<'_, '_> {
                     CheckState::Skipped => (MarkKind::Dash, s.muted),
                     CheckState::Pending => (MarkKind::Ring, s.muted),
                 };
+                let label = self.field(label, literal)?;
                 let text = format!("{label}{}{}", labels.separator, state.display(labels));
                 self.marked(kind, colour, &text)?;
             }
@@ -628,7 +733,8 @@ impl Builder<'_, '_> {
                     StepState::Failed => (MarkKind::Cross, s.error),
                     StepState::Started => (MarkKind::RingDot, s.accent),
                 };
-                self.marked(kind, colour, label)?;
+                let label = self.field(label, literal)?;
+                self.marked(kind, colour, &label)?;
             }
             Widget::Choice(choice) => {
                 if !self.buttons.contains(&choice.id) {
@@ -641,7 +747,14 @@ impl Builder<'_, '_> {
                 total,
                 unit,
                 ..
-            } => self.progress(label, *done, *total, unit.as_deref())?,
+            } => {
+                let label = self.field(label, literal)?;
+                let unit = unit
+                    .as_deref()
+                    .map(|unit| self.field(unit, literal))
+                    .transpose()?;
+                self.progress(&label, *done, *total, unit.as_deref())?;
+            }
             Widget::Elapsed {
                 label,
                 seconds,
@@ -650,7 +763,8 @@ impl Builder<'_, '_> {
                 ..
             } => {
                 // The time as text; the activity mark drawn, from `frame`.
-                let time = elapsed_text_with(labels, label, *seconds, false, 0);
+                let label = self.field(label, literal)?;
+                let time = elapsed_text_with(labels, &label, *seconds, false, 0);
                 if *running {
                     self.marked(MarkKind::Activity(*frame % 4), s.accent, &time)?;
                 } else {
@@ -663,54 +777,84 @@ impl Builder<'_, '_> {
                 length,
                 cursor,
                 ..
-            } => self.secret(label, *repeat, *length, *cursor)?,
+            } => self.secret(label, literal, *repeat, *length, *cursor)?,
             Widget::Link { label, target, .. } => {
-                self.paragraph(&link_text(label, target), Weight::Regular, body, s.link)?;
+                let label = self.field(label, literal)?;
+                let target = match target {
+                    LinkTarget::Route(to) => LinkTarget::Route(self.field(to, false)?.into()),
+                    LinkTarget::External(to) => LinkTarget::External(self.field(to, false)?.into()),
+                };
+                self.paragraph(&link_text(&label, &target), Weight::Regular, body, s.link)?;
             }
             Widget::Status {
                 label, value, tone, ..
-            } => self.paragraph(
-                &status_text(label, value, *tone, labels),
-                Weight::Regular,
-                body,
-                s.text,
-            )?,
+            } => {
+                let label = self.field(label, literal)?;
+                let value = self.field(value, literal)?;
+                self.paragraph(
+                    &status_text(&label, &value, *tone, labels),
+                    Weight::Regular,
+                    body,
+                    s.text,
+                )?;
+            }
             Widget::Filter {
                 label,
                 options,
                 selected,
                 ..
-            } => self.paragraph(
-                &filter_text_with(labels, label, options, selected.as_deref()),
-                Weight::Regular,
-                body,
-                s.text,
-            )?,
+            } => {
+                let label = self.field(label, literal)?;
+                let options = options
+                    .iter()
+                    .map(|option| {
+                        Ok(FilterOption {
+                            id: option.id.clone(),
+                            label: self.field(&option.label, literal)?.into_owned(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, DrawError>>()?;
+                self.paragraph(
+                    &filter_text_with(labels, &label, &options, selected.as_deref()),
+                    Weight::Regular,
+                    body,
+                    s.text,
+                )?;
+            }
             Widget::Pager {
                 label,
                 previous,
                 next,
                 ..
-            } => self.paragraph(
-                &pager_text(label, *previous, *next),
-                Weight::Regular,
-                body,
-                s.text,
-            )?,
+            } => {
+                let label = self.field(label, literal)?;
+                self.paragraph(
+                    &pager_text(&label, *previous, *next),
+                    Weight::Regular,
+                    body,
+                    s.text,
+                )?;
+            }
             Widget::Untrusted { label, lines, .. } => {
+                let label = self.field(label, literal)?;
                 let heading = format!(
                     "{label} ({}){}",
                     labels.untrusted,
                     labels.separator.trim_end()
                 );
                 self.paragraph(&heading, Weight::Bold, body, s.muted)?;
+                // Escaped totally and visibly, never applied (UT-12).
                 for line in lines {
-                    self.paragraph(&escape_untrusted(line), Weight::Regular, body, s.muted)?;
+                    let line = self.field(line, true)?;
+                    self.paragraph(&line, Weight::Regular, body, s.muted)?;
                 }
             }
             Widget::Drawing {
                 id, name, strokes, ..
-            } => self.drawing(id, name, strokes)?,
+            } => {
+                let name = self.field(name, literal)?;
+                self.drawing(id, &name, strokes)?;
+            }
             Widget::Instrument {
                 id,
                 kind,
@@ -719,7 +863,27 @@ impl Builder<'_, '_> {
                 display,
                 ranges,
                 traits,
-            } => self.instrument(id, *kind, (name, text, display.as_deref()), ranges, traits)?,
+            } => {
+                // The name, the text, the display and every text trait (a
+                // unit, a bar's or a tier's name) are fields of their own.
+                let name = self.field(name, literal)?;
+                let text = self.field(text, literal)?;
+                let display = display
+                    .as_deref()
+                    .map(|display| self.field_line(display, literal))
+                    .transpose()?;
+                let traits = traits
+                    .iter()
+                    .map(|(key, value)| Ok((key.clone(), self.trait_field(value, literal)?)))
+                    .collect::<Result<Vec<_>, DrawError>>()?;
+                self.instrument(
+                    id,
+                    *kind,
+                    (&name, &text, display.as_deref()),
+                    ranges,
+                    &traits,
+                )?;
+            }
             Widget::TextEntry { .. } => self.text_entry(widget)?,
             Widget::Slot { id } => {
                 let slots = self.slots;
@@ -828,7 +992,7 @@ impl Builder<'_, '_> {
         let (m, s) = (self.m, self.s);
         let selected = choice.enabled && self.selected.as_deref() == Some(choice.id.as_str());
         let focused = selected && self.list_focused;
-        let text = choice_text(choice, self.labels);
+        let text = choice_text(self.engine, self.document, choice, self.labels)?;
         let dot = m.body_line.height * 3 / 4;
         let text_x = self.x + m.unit + dot + m.unit;
         let lines = self.lines(
@@ -1020,6 +1184,7 @@ impl Builder<'_, '_> {
     fn secret(
         &mut self,
         label: &str,
+        literal: bool,
         repeat: Option<SecretRepeat>,
         length: u32,
         cursor: bool,
@@ -1031,10 +1196,12 @@ impl Builder<'_, '_> {
             Some(SecretRepeat::Second) => " (2/2)",
         };
         if !label.is_empty() {
-            let text = format!("{label}{entry}");
             // Never a replacement inside a masked field: refused whole.
             let missing = self.engine.set_missing(MissingGlyphs::Refuse);
-            let lines = self.lines(Weight::Regular, m.body, &text, self.w);
+            let lines = self.field(label, literal).and_then(|label| {
+                let text = format!("{label}{entry}");
+                self.lines(Weight::Regular, m.body, &text, self.w)
+            });
             self.engine.set_missing(missing);
             let lines = lines?;
             self.y += self.emit(lines, self.x, self.y, Weight::Regular, m.body, s.text);
@@ -1145,6 +1312,19 @@ pub(crate) fn plan<'f>(
     (width, height): (u32, u32),
 ) -> Result<Plan, DrawError> {
     let focus = focus.into();
+    // The screen's direction and language (UT-03, UT-04), and the host's
+    // labels prepared once, each as a field.
+    engine.set_base(document.base_direction());
+    engine.set_language(document.lang());
+    let label_field = bidi::Field {
+        base: document.base_direction(),
+        literal: false,
+        breaks: true,
+        placeholders: false,
+    };
+    let label_texts =
+        bidi::LabelTexts::new(labels, |text| bidi::prepare(text, label_field).into_owned());
+    let labels = &label_texts.labels();
     let choices = document.choice_screen().choices;
     let (ok, back) = crate::controller::chrome(document);
     let (m, scheme, product) = (look.metrics, look.scheme, look.product.as_deref());
@@ -1208,7 +1388,10 @@ pub(crate) fn plan<'f>(
             (logo.width as i32 + m.unit, logo.height as i32)
         });
         let lines = match product {
-            Some(product) => builder.lines(Weight::Bold, m.heading, product, column_w - logo_w)?,
+            Some(product) => {
+                let product = builder.field(product, false)?;
+                builder.lines(Weight::Bold, m.heading, &product, column_w - logo_w)?
+            }
             None => Vec::new(),
         };
         let text_h = lines.len() as i32 * m.heading_line.height;
@@ -1323,7 +1506,7 @@ pub(crate) fn plan<'f>(
             entries.push((
                 Target::Button(index),
                 choice.id.clone(),
-                choice_text(choice, labels),
+                choice_text(builder.engine, document, choice, labels)?,
                 choice.enabled,
                 focused,
             ));
@@ -1415,7 +1598,8 @@ pub(crate) fn plan<'f>(
     // Content: the title, then the body.
     builder.y = m.unit * 2;
     let title_top = builder.y;
-    builder.paragraph(document.title(), Weight::Bold, m.title, scheme.text)?;
+    let title = builder.field(document.title(), false)?;
+    builder.paragraph(&title, Weight::Bold, m.title, scheme.text)?;
     builder.boxes.push(PlanBox {
         id: "manyui.title".into(),
         rect: (column_x, title_top, column_w, builder.y - title_top),
