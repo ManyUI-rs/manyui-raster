@@ -5,8 +5,9 @@
 //! `swash`), a header, a centred content column, list rows and buttons
 //! with a focus ring, progress bars and masked fields drawn as shapes, in
 //! a light or dark scheme whose contrast is checked (design
-//! `kms-graphical-renderer.md`, stage 1), and trees, tables and tiles
-//! (MUI-024 to MUI-031, MUI-053), for KMS and the desktop alike.
+//! `kms-graphical-renderer.md`, stage 1), trees, tables and tiles
+//! (MUI-024 to MUI-031, MUI-053), drawing areas, instruments and text
+//! entries, for KMS and the desktop alike.
 //!
 //! # Public screens only
 //!
@@ -67,6 +68,31 @@
 //! its text equivalent in a box and listed in
 //! [`Targets::instrument_fallbacks`]; the frame is never refused for it.
 //!
+//! # Text entries (MUI-048)
+//!
+//! A `Widget::TextEntry` is drawn as its label, then a one-line box as wide
+//! as the column holding the value in the body text, and the host's error
+//! under it in the error colour, after `labels.warning`. In a column
+//! narrower than 12 body ems it is drawn as its text form,
+//! `{label}{separator}{value}`, and the frame is never refused for the
+//! width. A disabled entry is drawn muted, marked unavailable, and takes
+//! no focus. The value comes from the document only: the renderer keeps
+//! none, and never echoes a key. While the entry has the focus, the caret
+//! is a bar 2 pixels wide at scale 1 in the text colour, which does not
+//! blink, and the box gets the focus ring. A value that fits is never
+//! scrolled; otherwise the box scrolls as little as it can to keep the
+//! caret in view, with one body em beside it on the side it moves
+//! towards, from the scroll of the last frame laid out with the gate's
+//! controller, which keeps it per entry. In the footer, the label, the box
+//! and the error take their lines, the footer grows and the body pages.
+//!
+//! Keys and presses give [`RasterOutcome::Entry`] with a relative edit
+//! ([`RasterKey::Edit`], and see [`RasterController`] for the holding of
+//! Enter while edits are in flight); a press in a box
+//! ([`Target::Entry`]) puts the caret at the nearest grapheme-cluster
+//! boundary. The accessibility node is a [`Role::TextInput`]. Text being
+//! composed by an input method is not drawn in this version.
+//!
 //! # Drawn is not presented
 //!
 //! The same rule as the cells: a [`ControllerGate`] (from `manyui-gate`)
@@ -112,6 +138,8 @@ mod access_tests;
 mod collection_tests;
 #[cfg(test)]
 mod drawing_tests;
+#[cfg(test)]
+mod entry_tests;
 #[cfg(test)]
 mod instrument_tests;
 #[cfg(test)]
@@ -628,6 +656,7 @@ impl GraphicalRenderer {
         )
         .with_drawings(drawings)
         .with_fallbacks(plan.fallbacks.clone())
+        .with_carets(plan.entry_hits.clone())
     }
 
     /// Lay `document` out with `controller`, a copy the gate lent, and
@@ -650,9 +679,12 @@ impl GraphicalRenderer {
                 selected: manyui_gate::Controller::focused_choice(controller),
                 items: controller.collection_items(),
                 zone: controller.zone(),
+                entry: controller.focused_entry(),
+                scrolls: controller.entry_scrolls(),
             },
             size,
         )?;
+        controller.set_entry_scrolls(plan.entry_scrolls.clone());
         let visible = (plan.area.1 - plan.area.0).max(0) as u32;
         let max_offset = (plan.content_height - (plan.area.1 - plan.area.0)).max(0) as u32;
         let mut offset = controller.offset().min(max_offset);
@@ -762,6 +794,16 @@ fn paint_op(
     match op {
         // Painted by the private draw only, from the slot's content.
         Op::Slot { .. } => {}
+        Op::ClipX { x0, x1, op } => {
+            let inside = Clip {
+                x0: clip.x0.max(*x0),
+                x1: clip.x1.min(*x1),
+                ..clip
+            };
+            if inside.x0 < inside.x1 {
+                paint_op(canvas, engine, look, op, dy, inside);
+            }
+        }
         Op::Logo { x, y } => {
             if let Some(logo) = &look.logo {
                 canvas.composite((*x, y + dy), (logo.width, logo.height), &logo.rgba, clip);

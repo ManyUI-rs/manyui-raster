@@ -526,7 +526,7 @@ fn a_click_selects_what_was_drawn_and_a_double_click_activates() {
     assert_eq!(gate.handle(key), Ok(RasterOutcome::Continue));
     let release = clicks.release(targets.hit(x, y), 260).unwrap();
     // The press moved nothing, but was a key since the frame on screen.
-    assert_eq!(gate.handle(release), Err(GateError::UnseenFocus));
+    assert_eq!(gate.handle(release.clone()), Err(GateError::UnseenFocus));
     present(&mut renderer, &mut gate);
     assert_eq!(
         action(gate.handle(release)),

@@ -16,17 +16,19 @@
 //! last: they are the renderer's, not choices of the document. Every row
 //! and button drawn is a pointer target of the plan.
 //!
-//! Trees, tables and tiles are laid out in `collections`.
+//! Trees, tables and tiles are laid out in `collections`, text entries
+//! in `text_entry`.
 
 mod collections;
 pub(crate) mod instruments;
+pub(crate) mod text_entry;
 
 use manyui_core::{
     elapsed_text_with, escape_untrusted, filter_text_with, link_text, pager_text, progress_amount,
     status_text, CheckState, Choice, Document, Labels, SecretRepeat, StepState, Stroke, Widget,
 };
 
-use crate::controller::{Target, Zone};
+use crate::controller::{EntryHit, EntryScroll, Target, Zone};
 use crate::font::Weight;
 use crate::logo::Logo;
 use crate::style::{Rgb, Scheme};
@@ -212,6 +214,9 @@ pub(crate) enum Op {
         widths: (f32, f32),
         ink: Rgb,
     },
+    /// `op` painted only in the columns `x0..x1`: a text entry's value,
+    /// scrolled in its box (MUI-048).
+    ClipX { x0: i32, x1: i32, op: Box<Op> },
 }
 
 impl Op {
@@ -223,6 +228,7 @@ impl Op {
             | Op::Strokes { y, .. } => *y += dy,
             Op::Text { baseline, .. } => *baseline += dy,
             Op::Logo { y, .. } | Op::Slot { y, .. } => *y += dy,
+            Op::ClipX { op, .. } => op.shift(dy),
         }
     }
 }
@@ -250,13 +256,16 @@ pub(crate) struct SlotSize {
 }
 
 /// The focus to draw: the selected choice, the focused row or selected
-/// tile of each tree, table or tiles in document order, and which zone has
-/// the focus.
+/// tile of each tree, table or tiles in document order, which zone has
+/// the focus, the focused text entry, and each entry's scroll in the last
+/// frame (MUI-048).
 #[derive(Clone, Debug)]
 pub(crate) struct Focus<'a> {
     pub selected: Option<&'a str>,
     pub items: Vec<Option<&'a str>>,
     pub zone: Zone,
+    pub entry: Option<&'a str>,
+    pub scrolls: &'a [EntryScroll],
 }
 
 impl<'a> From<Option<&'a str>> for Focus<'a> {
@@ -265,6 +274,8 @@ impl<'a> From<Option<&'a str>> for Focus<'a> {
             selected,
             items: Vec::new(),
             zone: Zone::Choices,
+            entry: None,
+            scrolls: &[],
         }
     }
 }
@@ -333,6 +344,10 @@ pub(crate) struct Plan {
     /// Every instrument drawn as its text equivalent instead (MUI-056), in
     /// document order: its widget ID and kind.
     pub fallbacks: Vec<(String, manyui_core::InstrumentKind)>,
+    /// Each text entry drawn as a box: its scroll (MUI-048).
+    pub entry_scrolls: Vec<EntryScroll>,
+    /// Where a press puts the caret in each enabled entry's box.
+    pub entry_hits: Vec<EntryHit>,
     /// Every masked field's box, in canvas coordinates when fixed or
     /// content coordinates otherwise: (fixed, x, y, w, h).
     #[cfg(test)]
@@ -475,6 +490,15 @@ struct Builder<'a, 'l> {
     boxes: Vec<PlanBox>,
     drawings: Vec<PlanDrawing>,
     fallbacks: Vec<(String, manyui_core::InstrumentKind)>,
+    /// The focused text entry's ID (MUI-048).
+    entry_focus: Option<String>,
+    /// Every text entry's ID, body then footer: the order of
+    /// [`Target::Entry`].
+    entry_ids: Vec<String>,
+    /// Each text entry's scroll in the last frame.
+    scrolls: &'a [EntryScroll],
+    entry_scrolls: Vec<EntryScroll>,
+    entry_hits: Vec<EntryHit>,
     #[cfg(test)]
     secrets: Vec<(bool, i32, i32, i32, i32)>,
     #[cfg(test)]
@@ -696,6 +720,7 @@ impl Builder<'_, '_> {
                 ranges,
                 traits,
             } => self.instrument(id, *kind, (name, text, display.as_deref()), ranges, traits)?,
+            Widget::TextEntry { .. } => self.text_entry(widget)?,
             Widget::Slot { id } => {
                 let slots = self.slots;
                 let Some(index) = slots.iter().position(|slot| slot.id == *id) else {
@@ -1158,6 +1183,14 @@ pub(crate) fn plan<'f>(
         boxes: Vec::new(),
         drawings: Vec::new(),
         fallbacks: Vec::new(),
+        entry_focus: focus.entry.map(str::to_owned),
+        entry_ids: crate::controller::text_entries(document)
+            .iter()
+            .map(|widget| widget.id().to_owned())
+            .collect(),
+        scrolls: focus.scrolls,
+        entry_scrolls: Vec::new(),
+        entry_hits: Vec::new(),
         #[cfg(test)]
         secrets: Vec::new(),
         #[cfg(test)]
@@ -1255,6 +1288,10 @@ pub(crate) fn plan<'f>(
             *secret = (true, secret.1, secret.2 + top, secret.3, secret.4);
         }
         for placed in builder.boxes.iter_mut().filter(|placed| !placed.content) {
+            placed.rect.1 += top;
+        }
+        // A text entry's box: the only targets of the footer.
+        for placed in builder.targets.iter_mut().filter(|placed| !placed.content) {
             placed.rect.1 += top;
         }
         fixed.append(&mut ops);
@@ -1401,6 +1438,8 @@ pub(crate) fn plan<'f>(
         boxes: builder.boxes,
         drawings: builder.drawings,
         fallbacks: builder.fallbacks,
+        entry_scrolls: builder.entry_scrolls,
+        entry_hits: builder.entry_hits,
         #[cfg(test)]
         secrets: builder.secrets,
         #[cfg(test)]
