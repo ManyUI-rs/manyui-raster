@@ -1,8 +1,9 @@
 //! Draws public ManyUI documents as antialiased graphics, for Linux KMS.
 //!
 //! A second renderer for the same documents as the text console and
-//! `manyui-cells`: proportional text (Noto Sans, shaped and hinted by
-//! `swash`), a header, a centred content column, list rows and buttons
+//! `manyui-cells`: proportional text in both directions (Noto Sans, with
+//! Noto Sans Arabic and Hebrew as fallbacks, shaped by `harfrust`, hinted
+//! and rasterised by `swash`), a header, a centred content column, list rows and buttons
 //! with a focus ring, progress bars and masked fields drawn as shapes, in
 //! a light or dark scheme whose contrast is checked (design
 //! `kms-graphical-renderer.md`, stage 1), trees, tables and tiles
@@ -26,20 +27,43 @@
 //! # Whole frames or nothing
 //!
 //! A frame is laid out and checked completely before any pixel changes:
-//! text the embedded font cannot draw (in a row, a header or a tile's
-//! label too), right-to-left text, or a display too small for the page
-//! refuses the frame, and the canvas is left as it was. The host then
-//! draws that screen with `manyui-cells`.
+//! a display too small for the page, or text the embedded fonts cannot
+//! draw while the host refuses it ([`MissingGlyphs::Refuse`]), refuses the
+//! frame, and the canvas is left as it was. The host then draws that
+//! screen with `manyui-cells`.
 //!
-//! # Missing glyphs (opt-in)
+//! # Text in both directions (MUI-057)
 //!
-//! A host whose text is arbitrary, such as file names, may opt in with
-//! [`GraphicalRenderer::set_missing_glyphs`]`(`[`MissingGlyphs::Replace`]`)`:
-//! each character the font lacks is then drawn as one replacement
-//! character, U+FFFD, measured and cut like any other, instead of refusing
-//! the frame. Right-to-left text and control characters are still
-//! refused, and so is a missing glyph in a masked field's label or in a
-//! private draw. The default, [`MissingGlyphs::Refuse`], never changes.
+//! Each text field is drawn as a bidirectional isolate of its first-strong
+//! direction, else the document's `dir` (UAX #9 with `unicode-bidi`), so
+//! that no field reorders another, a label or a separator; what a field
+//! leaves open is closed at its end (UT-10, UT-11). Controls are drawn as
+//! their visible escapes (`<ESC>`, `<U+0007>`), and so are the formatting
+//! characters of untrusted text and of text the host marks literal
+//! (`Document::with_literal`, UT-12, UT-13). Text is split into runs by
+//! script; each grapheme cluster takes the first embedded font whose cmap
+//! covers all of it (Noto Sans, then Noto Sans Arabic and Hebrew, the
+//! run's own font first), so a base and its marks share one font; runs are
+//! shaped with `harfrust` in the document's `lang`, Latin included, and
+//! lines are put in visual order. The layout itself is not mirrored for a
+//! right-to-left document in this version (UT-20).
+//!
+//! # Missing glyphs
+//!
+//! What is done with a grapheme cluster no embedded font draws, such as
+//! CJK or an emoji, is the host's explicit choice, given to
+//! [`GraphicalRenderer::new`]: there is no default. Most screens choose
+//! [`MissingGlyphs::Replace`]: the cluster is drawn as one replacement
+//! character, U+FFFD, measured and cut like any other. A screen where a
+//! replaced character could mislead, such as an installer's destructive
+//! confirmation, where two different names must never look alike, chooses
+//! [`MissingGlyphs::Refuse`], at construction or with
+//! [`GraphicalRenderer::set_missing_glyphs`] for that screen: the frame is
+//! then refused with [`DrawError::MissingGlyph`], which names the
+//! cluster's script and its offset in the field, never the text. A masked
+//! field's label and a private draw always refuse, whatever the host
+//! chose, and a private draw still refuses right-to-left text, formatting
+//! characters and controls (UT-15).
 //!
 //! # Trees, tables and tiles
 //!
@@ -145,6 +169,8 @@ mod instrument_tests;
 #[cfg(test)]
 mod missing_tests;
 #[cfg(test)]
+mod shaping_tests;
+#[cfg(test)]
 mod tests;
 
 pub use access::{AccessNode, AccessRect, AccessTree, Actions, Role};
@@ -154,7 +180,11 @@ pub use controller::{
     DOUBLE_CLICK_MS, WHEEL_LINES,
 };
 pub use drawing::DrawingArea;
-pub use font::{FontError, Fonts, Weight, NOTO_SANS_NOTICE, NOTO_SANS_VERSION};
+pub use font::{
+    FontError, FontNotice, Fonts, Weight, FONT_NOTICES, NOTO_SANS_ARABIC_NOTICE,
+    NOTO_SANS_ARABIC_VERSION, NOTO_SANS_HEBREW_NOTICE, NOTO_SANS_HEBREW_VERSION, NOTO_SANS_NOTICE,
+    NOTO_SANS_VERSION,
+};
 pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
 pub use manyui_gate::{FrameToken, GateError};
@@ -218,13 +248,32 @@ pub enum DrawError {
     /// drawn now: no public document gives it; kept for hosts that match
     /// it.
     Unsupported,
-    /// Text needs a character the embedded font has no glyph for, and
-    /// the renderer refuses it: by default ([`MissingGlyphs::Refuse`]),
-    /// and always in a masked field's label and a private draw.
-    MissingGlyph,
-    /// Right-to-left text or a bidirectional control character.
+    /// A grapheme cluster no embedded font has glyphs for, and the
+    /// renderer refuses it: when the host chose [`MissingGlyphs::Refuse`],
+    /// and always in a masked field's label and a private draw (UT-14a,
+    /// UT-15). It names the cluster's script, by its Unicode name (`Han`;
+    /// `Common` for most emoji), and the offset of its first character in
+    /// the field, in scalar values as a caret counts them, never the text
+    /// itself, so that a recovery key or a disk name never reaches a log
+    /// through an error (MUI-010).
+    MissingGlyph {
+        /// The Unicode name of the cluster's script.
+        script: &'static str,
+        /// Where the cluster starts in its field, in scalar values. For
+        /// text that is not a single field, such as a composite label
+        /// made of a label, a separator and a value, the offset counts
+        /// within the composite text drawn: its fields as prepared, with
+        /// their isolates and escapes, and the host's labels between them.
+        /// Each field is checked first, so a cluster of the field itself
+        /// still gives its offset in the field.
+        offset: u32,
+    },
+    /// Right-to-left text or a bidirectional control character in a
+    /// private draw (UT-15). Public text is drawn in both directions since
+    /// MUI-057 and never gives it.
     Bidirectional,
-    /// A control character other than a line feed.
+    /// A control character in a private draw (UT-15). Public text shows
+    /// controls as visible escapes since MUI-057 and never gives it.
     ControlCharacter,
     /// The display is too small for the page: the column, the footer, the
     /// buttons or the content area do not fit.
@@ -289,13 +338,20 @@ pub struct GraphicalRenderer {
 }
 
 impl GraphicalRenderer {
-    /// A renderer for a `width` × `height` canvas. `physical_mm` is the
-    /// connector's size in millimetres when known (0 or `None`: unknown);
-    /// it chooses the text scale ([`Scale::for_display`]). The scheme's
-    /// failing colour pairs are replaced ([`Scheme::accessible`]).
+    /// A renderer for a `width` × `height` canvas. `missing` is what its
+    /// draws do with a grapheme cluster no embedded font draws, chosen by
+    /// the host, never by default: [`MissingGlyphs::Replace`] for most
+    /// screens, [`MissingGlyphs::Refuse`] where a replaced character could
+    /// mislead, such as a destructive confirmation. A masked field's label
+    /// and a private draw refuse whatever it is (UT-14a, UT-15).
+    /// `physical_mm` is the connector's size in millimetres when known (0
+    /// or `None`: unknown); it chooses the text scale
+    /// ([`Scale::for_display`]). The scheme's failing colour pairs are
+    /// replaced ([`Scheme::accessible`]).
     pub fn new(
         fonts: Fonts,
         style: Style,
+        missing: MissingGlyphs,
         width: u32,
         height: u32,
         physical_mm: Option<(u32, u32)>,
@@ -308,7 +364,8 @@ impl GraphicalRenderer {
         {
             return Err(DrawError::CanvasSize);
         }
-        let engine = TextEngine::new(fonts);
+        let mut engine = TextEngine::new(fonts);
+        engine.set_missing(missing);
         let scale = Scale::for_display(width, height, physical_mm);
         let scheme = style.scheme.accessible();
         let metrics = Metrics::new(&engine, scale);
@@ -350,8 +407,9 @@ impl GraphicalRenderer {
             .map_or((0, 0), |(w, h)| (w.max(0) as u32, h.max(0) as u32))
     }
 
-    /// What to do with characters the embedded font cannot draw in the
-    /// next draws: refuse the frame (the default) or draw U+FFFD for each.
+    /// What to do with characters the embedded fonts cannot draw in the
+    /// next draws, instead of what [`Self::new`] was given: refuse the
+    /// frame or draw U+FFFD for each grapheme cluster.
     pub fn set_missing_glyphs(&mut self, missing: MissingGlyphs) {
         self.engine.set_missing(missing);
     }
@@ -868,7 +926,11 @@ fn paint_op(
         } => {
             let baseline = baseline + dy;
             for glyph in &line.glyphs {
-                let mask = engine.glyph(*weight, *size, glyph.id);
+                let face = font::Face {
+                    family: glyph.family,
+                    weight: *weight,
+                };
+                let mask = engine.glyph(face, *size, glyph.id);
                 if mask.width == 0 || mask.height == 0 {
                     continue;
                 }

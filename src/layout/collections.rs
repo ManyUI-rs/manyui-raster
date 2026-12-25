@@ -289,46 +289,51 @@ impl Builder<'_, '_> {
         };
         let (collection, focused_item, zone_focused) = self.next_collection();
         let (m, s, labels, document) = (self.m, self.s, self.labels, self.document);
+        // Each ancestor, header and cell is a field of its own (MUI-057):
+        // literal when the host marks it so, escaped and never applied
+        // when untrusted too (UT-12, UT-13).
+        let whole = document.is_literal(held.id);
         if !held.ancestors.is_empty() {
-            let path = held.ancestors.join(" > ");
-            if path.contains('\n') {
-                return Err(DrawError::ControlCharacter);
-            }
+            let path = held
+                .ancestors
+                .iter()
+                .map(|ancestor| Ok(self.field_line(ancestor, whole)?.into_owned()))
+                .collect::<Result<Vec<String>, DrawError>>()?
+                .join(" > ");
             self.paragraph(&path, Weight::Regular, m.body, s.muted)?;
         }
         let count = held.columns.len();
         let untrusted: Vec<bool> = (0..count)
             .map(|index| document.is_untrusted_column(held.id, index))
             .collect();
+        // Cut between escapes: untrusted or literal.
+        let escaped: Vec<bool> = (0..count)
+            .map(|index| untrusted[index] || document.is_literal_column(held.id, index))
+            .collect();
         let headers: Vec<String> = held
             .columns
             .iter()
             .zip(&untrusted)
             .map(|(column, untrusted)| {
-                if *untrusted {
-                    format!("{} ({})", column.header, labels.untrusted)
+                let header = self.field_line(&column.header, whole)?;
+                Ok(if *untrusted {
+                    format!("{header} ({})", labels.untrusted)
                 } else {
-                    column.header.clone()
-                }
+                    header.into_owned()
+                })
             })
-            .collect();
+            .collect::<Result<_, DrawError>>()?;
         let texts: Vec<Vec<String>> = held
             .rows
             .iter()
             .map(|row| {
                 row.cells
                     .iter()
-                    .zip(&untrusted)
-                    .map(|(cell, untrusted)| {
-                        if *untrusted {
-                            manyui_core::escape_untrusted(cell)
-                        } else {
-                            cell.clone()
-                        }
-                    })
-                    .collect()
+                    .zip(&escaped)
+                    .map(|(cell, literal)| Ok(self.field_line(cell, *literal)?.into_owned()))
+                    .collect::<Result<Vec<String>, DrawError>>()
             })
-            .collect();
+            .collect::<Result<_, DrawError>>()?;
         let pad = m.unit;
         let gap = 2 * m.unit;
         let inner_w = self.w - 2 * pad;
@@ -576,7 +581,7 @@ impl Builder<'_, '_> {
                     body,
                     &cells[column],
                     column_w[column] - lead,
-                    untrusted[column],
+                    escaped[column],
                 )?;
                 cut |= was_cut;
                 let x = match held.columns[column].align {
@@ -622,6 +627,7 @@ impl Builder<'_, '_> {
         };
         let (collection, selected, zone_focused) = self.next_collection();
         let (m, s) = (self.m, self.s);
+        let literal = self.document.is_literal(id);
         let (ax, ay, aw, ah) = (self.x, self.y, self.w, self.tiles_h);
         let ring = m.ring;
         if zone_focused {
@@ -698,10 +704,10 @@ impl Builder<'_, '_> {
             let (x0, y0, x1, y1) = rect;
             // Labels are checked even when they are not drawn: the whole
             // frame or nothing.
-            let label = tile.label.as_deref().unwrap_or_default();
-            let detail = tile.detail.as_deref().unwrap_or_default();
-            let label_line = self.one_line(small.0, small.1, label)?;
-            let detail_line = self.one_line(small.0, small.1, detail)?;
+            let label = self.field_line(tile.label.as_deref().unwrap_or_default(), literal)?;
+            let detail = self.field_line(tile.detail.as_deref().unwrap_or_default(), literal)?;
+            let label_line = self.one_line(small.0, small.1, &label)?;
+            let detail_line = self.one_line(small.0, small.1, &detail)?;
             if !drawn(rect) {
                 continue;
             }
@@ -808,8 +814,8 @@ impl Builder<'_, '_> {
                 .into_iter()
                 .flatten()
                 .filter(|text| !text.is_empty())
-                .cloned()
-                .collect::<Vec<_>>()
+                .map(|text| Ok(self.field_line(text, literal)?.into_owned()))
+                .collect::<Result<Vec<_>, DrawError>>()?
                 .join("  ");
             if !text.is_empty() {
                 self.named(&text, None)?;

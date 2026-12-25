@@ -1,82 +1,110 @@
-//! Shaping, line breaking and the glyph cache.
+//! Bidirectional order, font fallback, shaping, line breaking and the
+//! glyph cache (MUI-057, UT-33).
 //!
-//! Text is checked before anything is laid out: a control character, a
-//! right-to-left or bidirectional control character, or a character the
-//! embedded font has no glyph for refuses the whole frame (the host then
-//! draws the screen with the cells). A host that opts in
-//! ([`MissingGlyphs::Replace`]) gets one replacement character, U+FFFD,
-//! for each character the font lacks instead; nothing else changes. The glyph cache is keyed by weight,
-//! glyph ID and pixel size only: it never holds text.
+//! Each text the layout hands over is first prepared as one field, as the
+//! text renderers prepare it (`manyui_cli::bidi::prepare`): its controls
+//! are written as visible escapes (UT-02), and it is wrapped in a
+//! bidirectional isolate of its first-strong direction, whatever it leaves
+//! open closed at its end (UT-10, UT-11). The layout prepares each field
+//! of a composite text, such as a label, the separator and a value, the
+//! same way first, so that no field reorders another.
+//!
+//! Then, for each paragraph:
+//! - UAX #9 (`unicode-bidi`) gives each character its level, on a
+//!   left-to-right line (mirroring the layout is UT-20, a later stage);
+//! - each grapheme cluster takes a script (`unicode-script`; common
+//!   characters take the script of the run around them) and a font, the
+//!   first embedded one whose cmap covers the whole cluster, so that a base
+//!   and its marks always share one font;
+//! - runs of one level, script and font are shaped with `harfrust`, Latin
+//!   included, in the document's language when it sets one;
+//! - lines are broken between shaped clusters at UAX #14 opportunities,
+//!   measured in logical order, then each line is put in visual order
+//!   (UAX #9 L2) and the glyphs rasterised and hinted by `swash`.
+//!
+//! A grapheme cluster no embedded font draws is drawn as one U+FFFD
+//! ([`MissingGlyphs::Replace`]) or refuses the frame
+//! ([`MissingGlyphs::Refuse`]), as the host chose, with its script and its offset, never the
+//! text. A private draw is strict ([`TextEngine::set_strict`]): it refuses
+//! controls, right-to-left text, bidirectional formatting characters and
+//! missing glyphs, as before MUI-057 (UT-15).
+//!
+//! The caches never hold text: rendered glyphs are keyed by font, glyph
+//! ID and pixel size, and shape plans by font, direction, script and
+//! language.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
+use std::str::FromStr;
 
+use harfrust::{
+    BufferFlags, Direction as HbDirection, Language, Script as HbScript, ShapeOptions, ShapePlan,
+    ShaperData, Tag, UnicodeBuffer,
+};
+use manyui_cli::bidi;
+use manyui_core::Direction;
 use swash::scale::{Render, ScaleContext, Source};
-use swash::shape::ShapeContext;
-use swash::text::{BidiClass, Properties, Script};
+use swash::text::{BidiClass, Properties};
+use unicode_bidi::{BidiInfo, Level};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
+use unicode_script::{Script, UnicodeScript};
+use unicode_segmentation::UnicodeSegmentation;
 use zeno::Format;
 
-use crate::font::{Fonts, Weight};
+use crate::font::{Face, Family, Fonts, Weight};
 
 /// Why text cannot be drawn. Carries no text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TextIssue {
-    /// A character the font has no glyph for.
-    Glyph,
-    /// Right-to-left text or a bidirectional control.
+    /// A grapheme cluster no embedded font has glyphs for, refused: the
+    /// Unicode name of its script (`Han`, or `Common` for most emoji) and
+    /// the offset of its first character in the text, in scalar values.
+    Glyph { script: &'static str, offset: u32 },
+    /// Right-to-left text or a bidirectional control, in strict text.
     Bidi,
-    /// A control character other than a line feed.
+    /// A control character other than a line feed, in strict text.
     Control,
 }
 
-/// What to do with a character the embedded font has no glyph for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What to do with a grapheme cluster no embedded font has glyphs for.
+///
+/// There is no default: the host chooses when it builds the renderer
+/// ([`crate::GraphicalRenderer::new`]), and may change it between draws
+/// ([`crate::GraphicalRenderer::set_missing_glyphs`]). `Replace` suits
+/// most screens; `Refuse` suits a screen where a replaced character could
+/// mislead, such as a destructive confirmation. A masked field's label and
+/// a private draw refuse whatever the host chose (UT-14a, UT-15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissingGlyphs {
-    /// Refuse the whole frame ([`crate::DrawError::MissingGlyph`]): the
-    /// host draws the screen with `manyui-cells`. The default.
-    #[default]
-    Refuse,
-    /// Draw U+FFFD, the replacement character, for each missing character,
-    /// with the combining marks, joiners and joined characters that follow
-    /// it: one visible, distinct placeholder per character, never dropped.
-    /// Right-to-left text and control characters are still refused, and a
-    /// masked field's label and a private draw still refuse a missing
-    /// glyph. For hosts whose text is arbitrary, such as file names.
+    /// Draw one U+FFFD, the replacement character, for the whole grapheme
+    /// cluster (a base and its marks, an emoji ZWJ sequence, a flag),
+    /// measured and cut like any text: one visible, distinct placeholder
+    /// per cluster, never dropped (MUI-057, UT-14), as in `manyui-tui`.
+    /// For most screens.
     Replace,
+    /// Refuse the whole frame ([`crate::DrawError::MissingGlyph`], which
+    /// names the cluster's script and offset, never the text): the host
+    /// draws the screen otherwise, as with `manyui-cells` (UT-14a). For a
+    /// screen where a replaced character could mislead, such as a
+    /// destructive confirmation, where U+FFFD could make two different
+    /// names look alike.
+    Refuse,
 }
 
-/// The replacement character, which both weights of the font draw.
+/// The replacement character, which both weights of Noto Sans draw.
 pub(crate) const REPLACEMENT: char = '\u{FFFD}';
 
-/// Whether `c` belongs to the character before it: a combining mark, a
-/// joiner, a variation selector, an emoji modifier or a tag.
-fn continues(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0x0300..=0x036F
-            | 0x1AB0..=0x1AFF
-            | 0x1DC0..=0x1DFF
-            | 0x200C..=0x200D
-            | 0x20D0..=0x20FF
-            | 0xFE00..=0xFE0F
-            | 0xFE20..=0xFE2F
-            | 0x1F3FB..=0x1F3FF
-            | 0xE0020..=0xE007F
-            | 0xE0100..=0xE01EF
-    )
-}
-
 /// One positioned glyph of a laid-out line, relative to the line's start
-/// and baseline.
+/// and baseline (y up), and the family of its font.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PlacedGlyph {
+    pub family: Family,
     pub id: u16,
     pub x: f32,
     pub y: f32,
 }
 
-/// One line of text, ready to paint.
+/// One line of text, ready to paint, its glyphs left to right.
 #[derive(Clone, Debug)]
 pub(crate) struct Line {
     pub glyphs: Vec<PlacedGlyph>,
@@ -96,17 +124,37 @@ pub(crate) struct GlyphMask {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct GlyphKey {
-    weight: Weight,
+    face: Face,
     id: u16,
     size: u16,
 }
 
-struct Cluster {
-    start: usize,
-    x: f32,
+/// What a shape plan depends on: never text.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct PlanKey {
+    face: Face,
+    rtl: bool,
+    script: [u8; 4],
+    language: Option<String>,
+}
+
+/// A shaped cluster: what the shaper keeps together (a grapheme cluster,
+/// or several joined by a ligature), the unit of line breaking.
+struct Group {
+    /// Bytes of the paragraph it draws.
+    bytes: Range<usize>,
+    level: Level,
+    /// Its glyphs in `Shaped::glyphs`, in visual order, x from the
+    /// group's left edge.
+    glyphs: Range<usize>,
     advance: f32,
     space: bool,
-    glyphs: std::ops::Range<usize>,
+}
+
+/// A paragraph shaped: its groups in logical order.
+struct Shaped {
+    groups: Vec<Group>,
+    glyphs: Vec<PlacedGlyph>,
 }
 
 /// A text entry's value laid out on one line, unbroken (MUI-048).
@@ -115,7 +163,10 @@ pub(crate) struct Run {
     /// The glyphs; `width` is the pen's advance, trailing spaces included.
     pub line: Line,
     /// Each caret position of the value (`manyui_core::entry_boundaries`),
-    /// in order, and the pen's x there from the run's start.
+    /// in order, and the pen's x there from the run's start: in a
+    /// right-to-left run the start is on the right. At a boundary between
+    /// runs of different directions the caret stands on the side of the
+    /// character before it (UT-35).
     pub carets: Vec<(u32, f32)>,
 }
 
@@ -126,23 +177,63 @@ pub(crate) struct LineMetrics {
     pub height: i32,
 }
 
+/// One embedded font, ready for harfrust.
+struct Shaping {
+    font: harfrust::FontRef<'static>,
+    data: ShaperData,
+    units_per_em: f32,
+}
+
+/// Every face, in the order of [`Face::index`].
+const FACES: [Face; 6] = [
+    Face {
+        family: Family::Latin,
+        weight: Weight::Regular,
+    },
+    Face {
+        family: Family::Latin,
+        weight: Weight::Bold,
+    },
+    Face {
+        family: Family::Arabic,
+        weight: Weight::Regular,
+    },
+    Face {
+        family: Family::Arabic,
+        weight: Weight::Bold,
+    },
+    Face {
+        family: Family::Hebrew,
+        weight: Weight::Regular,
+    },
+    Face {
+        family: Family::Hebrew,
+        weight: Weight::Bold,
+    },
+];
+
 pub(crate) struct TextEngine {
     fonts: Fonts,
-    shaper: ShapeContext,
+    shaping: Vec<Option<Shaping>>,
+    plans: HashMap<PlanKey, ShapePlan>,
+    buffer: Option<UnicodeBuffer>,
     scaler: ScaleContext,
     cache: HashMap<GlyphKey, GlyphMask>,
     missing: MissingGlyphs,
+    /// The screen's base direction: a field's without a strong character.
+    base: Direction,
+    /// The document's language, for the shaper.
+    language: Option<(String, Language)>,
+    /// A private draw: text as before MUI-057 (UT-15).
+    strict: bool,
 }
 
-/// Check `text` without laying it out.
+/// Check strict text, as before MUI-057: a control character, right-to-
+/// left text, a bidirectional formatting character, or a character Noto
+/// Sans has no glyph for refuses it.
 pub(crate) fn check(fonts: &Fonts, weight: Weight, text: &str) -> Result<(), TextIssue> {
-    check_with(fonts, weight, text, true)
-}
-
-/// [`check`], with or without the missing glyphs.
-fn check_with(fonts: &Fonts, weight: Weight, text: &str, glyphs: bool) -> Result<(), TextIssue> {
     let charmap = fonts.get(weight).charmap();
-    for c in text.chars() {
+    for (offset, c) in text.chars().enumerate() {
         if c == '\n' || c == '\u{AD}' {
             continue;
         }
@@ -167,65 +258,155 @@ fn check_with(fonts: &Fonts, weight: Weight, text: &str, glyphs: bool) -> Result
         {
             return Err(TextIssue::Bidi);
         }
-        if glyphs && charmap.map(c) == 0 {
-            return Err(TextIssue::Glyph);
+        if charmap.map(c) == 0 {
+            return Err(TextIssue::Glyph {
+                script: c.script().full_name(),
+                offset: offset as u32,
+            });
         }
     }
     Ok(())
 }
 
-/// `text` with each character the font lacks, and what continues it, as
-/// one [`REPLACEMENT`]; refused as [`check`] refuses it otherwise.
-pub(crate) fn replaced<'t>(
-    fonts: &Fonts,
-    weight: Weight,
-    text: &'t str,
-) -> Result<Cow<'t, str>, TextIssue> {
-    check_with(fonts, weight, text, false)?;
-    let charmap = fonts.get(weight).charmap();
-    if charmap.map(REPLACEMENT) == 0 {
-        return check(fonts, weight, text).map(|()| Cow::Borrowed(text));
-    }
-    let missing = |c: char| c != '\n' && c != '\u{AD}' && charmap.map(c) == 0;
-    if !text.chars().any(missing) {
-        return Ok(Cow::Borrowed(text));
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if !missing(c) {
-            out.push(c);
-            continue;
-        }
-        out.push(REPLACEMENT);
-        let regional = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
-        // A flag: two regional indicators.
-        if regional(c) && chars.peek().copied().is_some_and(regional) {
-            chars.next();
-        }
-        while let Some(&next) = chars.peek() {
-            if next == '\u{200D}' {
-                // A joiner and the character it joins.
-                chars.next();
-                chars.next();
-            } else if continues(next) {
-                chars.next();
-            } else {
-                break;
-            }
-        }
-    }
-    Ok(Cow::Owned(out))
+/// The script of a grapheme cluster: that of its first character of a
+/// real script, or `None` when all are common or inherited (spaces,
+/// digits, punctuation, most emoji).
+fn cluster_script(cluster: &str) -> Option<Script> {
+    cluster
+        .chars()
+        .map(|c| c.script())
+        .find(|script| !matches!(script, Script::Common | Script::Inherited | Script::Unknown))
 }
+
+/// The Unicode name of a cluster's script, for a refusal.
+fn script_name(cluster: &str) -> &'static str {
+    cluster_script(cluster)
+        .or_else(|| cluster.chars().next().map(|c| c.script()))
+        .map_or("Unknown", |script| script.full_name())
+}
+
+/// The family a cluster of `script` prefers.
+fn preferred(script: Script) -> Family {
+    match script {
+        Script::Arabic => Family::Arabic,
+        Script::Hebrew => Family::Hebrew,
+        _ => Family::Latin,
+    }
+}
+
+/// Whether a cluster is drawn with no glyph at all: bidirectional
+/// formatting characters (applied, never drawn) and the soft hyphen.
+fn invisible(cluster: &str) -> bool {
+    cluster
+        .chars()
+        .all(|c| manyui_core::is_bidi_control(c) || c == '\u{AD}')
+}
+
+/// Whether a cluster is written as an escape when its field is prepared,
+/// so that no font is needed for it.
+fn escaped(cluster: &str) -> bool {
+    cluster.chars().any(manyui_core::is_escaped_control)
+}
+
+/// The indices of `levels` in visual order (UAX #9 L2): from the highest
+/// level to the lowest odd one, every run at that level or above is
+/// reversed.
+fn visual_order(levels: &[Level]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..levels.len()).collect();
+    let highest = levels.iter().map(|level| level.number()).max().unwrap_or(0);
+    let lowest_odd = levels
+        .iter()
+        .map(|level| level.number())
+        .filter(|level| level % 2 == 1)
+        .min();
+    let Some(lowest_odd) = lowest_odd else {
+        return order;
+    };
+    for level in (lowest_odd..=highest).rev() {
+        let mut at = 0;
+        while at < order.len() {
+            if levels[order[at]].number() < level {
+                at += 1;
+                continue;
+            }
+            let start = at;
+            while at < order.len() && levels[order[at]].number() >= level {
+                at += 1;
+            }
+            order[start..at].reverse();
+        }
+    }
+    order
+}
+
+/// At most the last few characters before `at`, or the first few from
+/// `at`: the context of a run cut from its paragraph, for joining.
+fn context(text: &str, range: Range<usize>, before: bool) -> &str {
+    const CHARS: usize = 5;
+    if before {
+        let head = &text[..range.start];
+        let from = head
+            .char_indices()
+            .rev()
+            .nth(CHARS - 1)
+            .map_or(0, |(at, _)| at);
+        &head[from..]
+    } else {
+        let tail = &text[range.end..];
+        let to = tail
+            .char_indices()
+            .nth(CHARS)
+            .map_or(tail.len(), |(at, _)| at);
+        &tail[..to]
+    }
+}
+
+const LRI: char = '\u{2066}';
+const RLI: char = '\u{2067}';
+const FSI: char = '\u{2068}';
+const PDI: char = '\u{2069}';
+
+/// A grapheme cluster of a paragraph, before shaping.
+struct Piece {
+    bytes: Range<usize>,
+    level: Level,
+    script: Option<Script>,
+    /// `None`: no embedded font draws it.
+    face: Option<Face>,
+}
+
+/// One glyph as the shaper gives it: cluster (a byte offset in the run),
+/// glyph ID, advance and offsets, in pixels.
+type Shaped1 = (u32, u16, f32, f32, f32);
 
 impl TextEngine {
     pub fn new(fonts: Fonts) -> Self {
+        let shaping = FACES
+            .iter()
+            .map(|face| {
+                let font = harfrust::FontRef::new(face.data()).ok()?;
+                let data = ShaperData::new(&font);
+                let units_per_em = f32::from(fonts.face(*face).metrics(&[]).units_per_em);
+                Some(Shaping {
+                    font,
+                    data,
+                    units_per_em,
+                })
+            })
+            .collect();
         Self {
             fonts,
-            shaper: ShapeContext::new(),
+            shaping,
+            plans: HashMap::new(),
+            buffer: None,
             scaler: ScaleContext::new(),
             cache: HashMap::new(),
-            missing: MissingGlyphs::Refuse,
+            // The engine alone, as the layout tests use it, replaces; the
+            // renderer sets the host's choice as it builds it.
+            missing: MissingGlyphs::Replace,
+            base: Direction::Ltr,
+            language: None,
+            strict: false,
         }
     }
 
@@ -239,7 +420,29 @@ impl TextEngine {
         self.missing
     }
 
-    /// The font of `weight`, for laying out private text without the
+    /// The screen's base direction, for fields without a strong character
+    /// (UT-05).
+    pub fn set_base(&mut self, base: Direction) {
+        self.base = base;
+    }
+
+    /// The document's language (a BCP 47 tag, UT-04), given to the
+    /// shaper; `None`, or a tag the shaper does not read, for none.
+    pub fn set_language(&mut self, tag: Option<&str>) {
+        self.language = tag.and_then(|tag| {
+            let language = Language::from_str(tag).ok()?;
+            Some((tag.to_ascii_lowercase(), language))
+        });
+    }
+
+    /// Strict text from now on, for a private draw (UT-15); returns what
+    /// it was until now.
+    #[cfg(any(test, feature = "private"))]
+    pub fn set_strict(&mut self, strict: bool) -> bool {
+        std::mem::replace(&mut self.strict, strict)
+    }
+
+    /// Noto Sans in `weight`, for laying out private text without the
     /// shaper.
     #[cfg(feature = "private")]
     pub fn font(&self, weight: Weight) -> swash::FontRef<'static> {
@@ -252,12 +455,14 @@ impl TextEngine {
         let mut keys: Vec<(bool, u16, u16)> = self
             .cache
             .keys()
-            .map(|key| (key.weight == Weight::Bold, key.size, key.id))
+            .map(|key| (key.face.weight == Weight::Bold, key.size, key.id))
             .collect();
         keys.sort_unstable();
         keys
     }
 
+    /// Vertical metrics, from Noto Sans: the fallback fonts draw in its
+    /// lines.
     pub fn metrics(&self, weight: Weight, size: u16) -> LineMetrics {
         let metrics = self.fonts.get(weight).metrics(&[]).scale(f32::from(size));
         let ascent = metrics.ascent.ceil() as i32;
@@ -269,9 +474,42 @@ impl TextEngine {
         }
     }
 
+    /// The face that draws `cluster`, among those the shaper reads.
+    fn covering(&self, cluster: &str, weight: Weight, prefer: Option<Family>) -> Option<Face> {
+        self.fonts
+            .covering(cluster, weight, prefer)
+            .filter(|face| self.shaping[face.index()].is_some())
+    }
+
+    /// One field of host text, while the renderer refuses missing glyphs:
+    /// its first grapheme cluster no embedded font draws, in either
+    /// weight, refuses it, with its script and its offset in the field, in
+    /// scalar values. Controls, which are drawn as escapes, and
+    /// bidirectional formatting characters, which are applied, need no
+    /// glyph.
+    pub fn check_field(&self, text: &str) -> Result<(), TextIssue> {
+        if self.missing == MissingGlyphs::Replace {
+            return Ok(());
+        }
+        let mut offset = 0u32;
+        for cluster in text.graphemes(true) {
+            let drawn = !invisible(cluster) && !escaped(cluster);
+            let covered = |weight| self.covering(cluster, weight, None).is_some();
+            if drawn && !(covered(Weight::Regular) && covered(Weight::Bold)) {
+                return Err(TextIssue::Glyph {
+                    script: script_name(cluster),
+                    offset,
+                });
+            }
+            offset += cluster.chars().count() as u32;
+        }
+        Ok(())
+    }
+
     /// Lay `text` out in lines no wider than `max_width` pixels, breaking
     /// at UAX #14 opportunities and at line feeds; a word wider than a
-    /// line is broken between characters. Empty text gives one empty line.
+    /// line is broken between shaped clusters. Empty text gives one empty
+    /// line. `text` is prepared as one field first (see the module).
     pub fn lines(
         &mut self,
         weight: Weight,
@@ -279,13 +517,22 @@ impl TextEngine {
         text: &str,
         max_width: f32,
     ) -> Result<Vec<Line>, TextIssue> {
-        let text = match self.missing {
-            MissingGlyphs::Refuse => check(&self.fonts, weight, text).map(|()| Cow::Borrowed(text)),
-            MissingGlyphs::Replace => replaced(&self.fonts, weight, text),
-        }?;
+        if self.strict {
+            check(&self.fonts, weight, text)?;
+        } else {
+            self.check_field(text)?;
+        }
+        let field = bidi::Field {
+            base: self.base,
+            literal: false,
+            breaks: true,
+            placeholders: false,
+        };
+        let prepared = bidi::prepare(text, field);
         let mut lines = Vec::new();
-        for paragraph in text.split('\n') {
-            self.paragraph(weight, size, paragraph, max_width, &mut lines);
+        for paragraph in prepared.split('\n') {
+            let shaped = self.shape_paragraph(weight, size, paragraph);
+            break_lines(paragraph, &shaped, max_width, &mut lines);
         }
         Ok(lines)
     }
@@ -297,77 +544,129 @@ impl TextEngine {
     }
 
     /// Lay a text entry's value out on one line, unbroken, with the pen's
-    /// position at each of its caret positions (MUI-048). Checked as
-    /// [`Self::lines`] checks text; a grapheme cluster holding a character
-    /// the font lacks is drawn as one U+FFFD when the host opted in, and
-    /// its caret positions stay those of the value.
-    pub fn run(&mut self, weight: Weight, size: u16, text: &str) -> Result<Run, TextIssue> {
+    /// position at each of its caret positions (MUI-048). The value is one
+    /// field: its controls escaped, its formatting characters applied
+    /// (escaped too when `literal`, UT-13), in an isolate of its
+    /// first-strong direction. A grapheme cluster no font draws is one
+    /// U+FFFD, or refuses the value with its offset; the caret positions
+    /// stay those of the value.
+    pub fn run(
+        &mut self,
+        weight: Weight,
+        size: u16,
+        text: &str,
+        literal: bool,
+    ) -> Result<Run, TextIssue> {
+        if self.strict {
+            check(&self.fonts, weight, text)?;
+        } else {
+            self.check_field(text)?;
+        }
         let boundaries = manyui_core::entry_boundaries(text);
         let bytes: Vec<usize> = text
             .char_indices()
             .map(|(index, _)| index)
             .chain(std::iter::once(text.len()))
             .collect();
-        // The text as drawn, and where each caret position starts in it.
-        let mut shown = String::with_capacity(text.len());
+        let field = bidi::Field {
+            base: self.base,
+            literal,
+            breaks: false,
+            placeholders: false,
+        };
+        // The value as drawn, and where each caret position starts in it.
+        let mut shown = String::with_capacity(text.len() + 8);
+        shown.push(match bidi::field_direction(text, field) {
+            Direction::Ltr => LRI,
+            Direction::Rtl => RLI,
+        });
+        let mut open = 0usize;
         let mut starts = Vec::with_capacity(boundaries.len());
         for pair in boundaries.windows(2) {
             starts.push(shown.len());
             let from = bytes.get(pair[0] as usize).copied().unwrap_or(text.len());
             let to = bytes.get(pair[1] as usize).copied().unwrap_or(text.len());
-            let cluster = &text[from..to];
-            match self.missing {
-                MissingGlyphs::Refuse => {
-                    check(&self.fonts, weight, cluster)?;
-                    shown.push_str(cluster);
+            for c in text[from..to].chars() {
+                let shown_escaped = if literal {
+                    c == '<' || manyui_core::is_escaped_in_untrusted(c)
+                } else {
+                    manyui_core::is_escaped_control(c)
+                };
+                if shown_escaped {
+                    let mut one = [0; 4];
+                    shown.push(LRI);
+                    shown.push_str(&manyui_core::escape_untrusted(c.encode_utf8(&mut one)));
+                    shown.push(PDI);
+                    continue;
                 }
-                MissingGlyphs::Replace => shown.push_str(&replaced(&self.fonts, weight, cluster)?),
+                match c {
+                    LRI | RLI | FSI => {
+                        open += 1;
+                        shown.push(c);
+                    }
+                    // A PDI that closes nothing of the value would close
+                    // the value's own isolate: dropped.
+                    PDI if open == 0 => {}
+                    PDI => {
+                        open -= 1;
+                        shown.push(c);
+                    }
+                    c => shown.push(c),
+                }
             }
         }
         starts.push(shown.len());
-        let font = self.fonts.get(weight);
-        let mut shaper = self
-            .shaper
-            .builder(font)
-            .script(Script::Latin)
-            .size(f32::from(size))
-            .build();
-        shaper.add_str(&shown);
-        let mut glyphs: Vec<PlacedGlyph> = Vec::new();
-        // Each shaped cluster: where it starts in `shown`, and the pen there.
-        let mut clusters: Vec<(usize, f32)> = Vec::new();
+        for _ in 0..=open {
+            shown.push(PDI);
+        }
+        let shaped = self.shape_paragraph(weight, size, &shown);
+        let groups = &shaped.groups;
+        let levels: Vec<Level> = groups.iter().map(|group| group.level).collect();
+        let mut lefts = vec![0.0f32; groups.len()];
+        let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
         let mut pen = 0.0f32;
-        shaper.shape_with(|cluster| {
-            clusters.push((cluster.source.start as usize, pen));
-            for glyph in cluster.glyphs {
-                glyphs.push(PlacedGlyph {
-                    id: glyph.id,
-                    x: pen + glyph.x,
-                    y: glyph.y,
-                });
-                pen += glyph.advance;
+        for index in visual_order(&levels) {
+            let group = &groups[index];
+            lefts[index] = pen;
+            glyphs.extend(
+                shaped.glyphs[group.glyphs.clone()]
+                    .iter()
+                    .map(|glyph| PlacedGlyph {
+                        x: pen + glyph.x,
+                        ..*glyph
+                    }),
+            );
+            pen += group.advance;
+        }
+        // The x of a share of group `index` from its logical start: from
+        // the left in a left-to-right group, from the right otherwise.
+        let edge = |index: usize, share: f32| -> f32 {
+            let group = &groups[index];
+            let along = group.advance * share;
+            if group.level.is_rtl() {
+                lefts[index] + group.advance - along
+            } else {
+                lefts[index] + along
             }
-        });
-        clusters.sort_by_key(|cluster| cluster.0);
-        // The pen at byte `at` of `shown`: a cluster's start, or a share of
-        // the cluster holding it (a ligature across clusters of the value).
-        let pen_at = |at: usize| -> f32 {
-            let next = clusters.partition_point(|cluster| cluster.0 < at);
-            let before = next.checked_sub(1).map(|index| clusters[index]);
-            match (before, clusters.get(next)) {
-                (_, Some(&(start, x))) if start == at => x,
-                (Some((start, x)), after) => {
-                    let (end, end_x) = after.map_or((shown.len(), pen), |&(end, x)| (end, x));
-                    let share = (at - start) as f32 / (end - start).max(1) as f32;
-                    x + (end_x - x) * share
+        };
+        // A caret stands after the character before it: in the group
+        // holding it, or before the first group when nothing is drawn
+        // before it.
+        let caret = |at: usize| -> f32 {
+            match groups.iter().rposition(|group| group.bytes.start < at) {
+                Some(index) => {
+                    let group = &groups[index];
+                    let done = at.min(group.bytes.end) - group.bytes.start;
+                    edge(index, done as f32 / group.bytes.len().max(1) as f32)
                 }
-                (None, _) => 0.0,
+                None if groups.is_empty() => 0.0,
+                None => edge(0, 0.0),
             }
         };
         let carets = boundaries
             .iter()
             .zip(&starts)
-            .map(|(position, start)| (*position, pen_at(*start)))
+            .map(|(position, start)| (*position, caret(*start)))
             .collect();
         Ok(Run {
             line: Line { glyphs, width: pen },
@@ -375,112 +674,217 @@ impl TextEngine {
         })
     }
 
-    fn paragraph(
-        &mut self,
-        weight: Weight,
-        size: u16,
-        text: &str,
-        max_width: f32,
-        lines: &mut Vec<Line>,
-    ) {
-        let text: String = text.chars().filter(|c| *c != '\u{AD}').collect();
-        let font = self.fonts.get(weight);
-        let mut shaper = self
-            .shaper
-            .builder(font)
-            .script(Script::Latin)
-            .size(f32::from(size))
-            .build();
-        shaper.add_str(&text);
-        let mut glyphs: Vec<PlacedGlyph> = Vec::new();
-        let mut clusters: Vec<Cluster> = Vec::new();
-        let mut pen = 0.0f32;
-        shaper.shape_with(|cluster| {
-            let first = glyphs.len();
-            let x = pen;
-            for glyph in cluster.glyphs {
-                glyphs.push(PlacedGlyph {
-                    id: glyph.id,
-                    x: pen + glyph.x,
-                    y: glyph.y,
-                });
-                pen += glyph.advance;
-            }
-            let start = cluster.source.start as usize;
-            let end = (cluster.source.end as usize).min(text.len());
-            clusters.push(Cluster {
-                start,
-                x,
-                advance: pen - x,
-                space: text
-                    .get(start..end)
-                    .is_some_and(|s| s.chars().all(char::is_whitespace)),
-                glyphs: first..glyphs.len(),
-            });
-        });
-        clusters.sort_by_key(|cluster| cluster.start);
-        // Break opportunities, as "a line may start at this cluster".
-        let mut allowed = vec![false; clusters.len()];
-        let mut index = 0;
-        for (offset, opportunity) in linebreaks(&text) {
-            if !matches!(opportunity, BreakOpportunity::Allowed) {
-                continue;
-            }
-            while index < clusters.len() && clusters[index].start < offset {
-                index += 1;
-            }
-            if let Some(slot) = allowed.get_mut(index) {
-                if clusters[index].start == offset {
-                    *slot = true;
-                }
+    /// One paragraph, without line feeds, shaped: levels, scripts, fonts,
+    /// then runs shaped with harfrust; its groups in logical order. A
+    /// cluster no font draws is one U+FFFD in Noto Sans.
+    fn shape_paragraph(&mut self, weight: Weight, size: u16, text: &str) -> Shaped {
+        let levels = paragraph_levels(text);
+        let mut pieces: Vec<Piece> = text
+            .grapheme_indices(true)
+            .filter(|(_, cluster)| !invisible(cluster))
+            .map(|(at, cluster)| Piece {
+                bytes: at..at + cluster.len(),
+                level: levels.get(at).copied().unwrap_or_else(Level::ltr),
+                script: cluster_script(cluster),
+                face: None,
+            })
+            .collect();
+        // Common clusters take the script of the run they are in.
+        let mut last = None;
+        for piece in &mut pieces {
+            match piece.script {
+                Some(script) => last = Some(script),
+                None => piece.script = last,
             }
         }
-        if clusters.is_empty() {
-            lines.push(Line {
-                glyphs: Vec::new(),
-                width: 0.0,
-            });
-            return;
+        let first = pieces.iter().find_map(|piece| piece.script);
+        for piece in pieces.iter_mut().take_while(|piece| piece.script.is_none()) {
+            piece.script = first;
         }
-        let n = clusters.len();
-        let mut start = 0;
-        while start < n {
-            let mut end = start;
-            let mut last_break = None;
-            let mut ink_end = clusters[start].x;
-            while end < n {
-                if end > start && allowed[end] {
-                    last_break = Some(end);
-                }
-                let cluster = &clusters[end];
-                let next_ink = if cluster.space {
-                    ink_end
-                } else {
-                    cluster.x + cluster.advance
-                };
-                if end > start && next_ink - clusters[start].x > max_width {
-                    break;
-                }
-                ink_end = next_ink;
-                end += 1;
-            }
-            let cut = if end == n {
-                n
-            } else {
-                last_break.unwrap_or(end)
+        let mut previous: Option<Family> = None;
+        for piece in &mut pieces {
+            let cluster = &text[piece.bytes.clone()];
+            let prefer = match cluster_script(cluster) {
+                Some(script) => Some(preferred(script)),
+                None => previous.or(piece.script.map(preferred)),
             };
-            lines.push(line(&clusters[start..cut], &glyphs));
-            start = cut;
-            while start < n && clusters[start].space {
-                start += 1;
+            piece.face = self.covering(cluster, weight, prefer);
+            if let Some(face) = piece.face {
+                previous = Some(face.family);
             }
         }
+        let mut shaped = Shaped {
+            groups: Vec::new(),
+            glyphs: Vec::new(),
+        };
+        let mut index = 0;
+        while index < pieces.len() {
+            let piece = &pieces[index];
+            let mut end = index + 1;
+            if piece.face.is_some() {
+                while end < pieces.len()
+                    && pieces[end].face == piece.face
+                    && pieces[end].level == piece.level
+                    && pieces[end].script == piece.script
+                    && pieces[end].bytes.start == pieces[end - 1].bytes.end
+                {
+                    end += 1;
+                }
+            }
+            let range = piece.bytes.start..pieces[end - 1].bytes.end;
+            let rtl = piece.level.is_rtl();
+            match piece.face {
+                Some(face) => {
+                    let mut flags = BufferFlags::empty();
+                    if range.start == 0 {
+                        flags |= BufferFlags::BEGINNING_OF_TEXT;
+                    }
+                    if range.end == text.len() {
+                        flags |= BufferFlags::END_OF_TEXT;
+                    }
+                    let script = piece
+                        .script
+                        .and_then(|script| script.short_name().as_bytes().try_into().ok())
+                        .unwrap_or(*b"Zyyy");
+                    let glyphs = self.shape(
+                        face,
+                        size,
+                        &text[range.clone()],
+                        (
+                            context(text, range.clone(), true),
+                            context(text, range.clone(), false),
+                        ),
+                        flags,
+                        rtl,
+                        script,
+                    );
+                    push_groups(&mut shaped, text, range, piece.level, face.family, glyphs);
+                }
+                None => {
+                    let face = Face::latin(weight);
+                    let mut one = [0; 4];
+                    let replacement = REPLACEMENT.encode_utf8(&mut one);
+                    let glyphs = self.shape(
+                        face,
+                        size,
+                        replacement,
+                        ("", ""),
+                        BufferFlags::empty(),
+                        rtl,
+                        *b"Zyyy",
+                    );
+                    // The whole cluster is the one replacement.
+                    push_replacement(&mut shaped, range, piece.level, glyphs);
+                }
+            }
+            index = end;
+        }
+        shaped.groups.sort_by_key(|group| group.bytes.start);
+        shaped
+    }
+
+    /// One run shaped with harfrust in `face` at `size` pixels: its
+    /// glyphs in visual order.
+    #[allow(clippy::too_many_arguments)]
+    fn shape(
+        &mut self,
+        face: Face,
+        size: u16,
+        run: &str,
+        (before, after): (&str, &str),
+        flags: BufferFlags,
+        rtl: bool,
+        script: [u8; 4],
+    ) -> Vec<Shaped1> {
+        let Some(shaping) = self.shaping[face.index()].as_ref() else {
+            return Vec::new();
+        };
+        let direction = if rtl {
+            HbDirection::RightToLeft
+        } else {
+            HbDirection::LeftToRight
+        };
+        let hb_script =
+            HbScript::from_iso15924_tag(Tag::new(&script)).unwrap_or(harfrust::script::COMMON);
+        let mut buffer = self.buffer.take().unwrap_or_default();
+        buffer.push_str(run);
+        buffer.set_pre_context(before);
+        buffer.set_post_context(after);
+        buffer.set_direction(direction);
+        buffer.set_script(hb_script);
+        let language = self.language.as_ref().map(|(_, language)| language.clone());
+        if let Some(language) = &language {
+            buffer.set_language(language.clone());
+        }
+        buffer.set_flags(flags);
+        let shaper = shaping.data.shaper(&shaping.font).build();
+        let key = PlanKey {
+            face,
+            rtl,
+            script,
+            language: self.language.as_ref().map(|(tag, _)| tag.clone()),
+        };
+        let plan = self.plans.entry(key).or_insert_with(|| {
+            ShapePlan::new(&shaper, direction, Some(hb_script), language.as_ref(), &[])
+        });
+        let glyphs = shaper.shape(buffer, ShapeOptions::new().plan(Some(plan)));
+        let scale = f32::from(size) / shaping.units_per_em;
+        let shaped = glyphs
+            .glyph_infos()
+            .iter()
+            .zip(glyphs.glyph_positions())
+            .map(|(info, position)| {
+                (
+                    info.cluster,
+                    u16::try_from(info.glyph_id).unwrap_or(0),
+                    position.x_advance as f32 * scale,
+                    position.x_offset as f32 * scale,
+                    position.y_offset as f32 * scale,
+                )
+            })
+            .collect();
+        self.buffer = Some(glyphs.clear());
+        shaped
+    }
+
+    /// `text` shaped alone in `face`, in font units, as `hb-shape` prints
+    /// it: glyph ID, cluster, x advance, x offset and y offset, in visual
+    /// order. `lang` empty keeps the engine's language.
+    #[cfg(test)]
+    pub fn shape_units(
+        &mut self,
+        face: Face,
+        text: &str,
+        rtl: bool,
+        script: &str,
+        lang: &str,
+    ) -> Vec<[i32; 5]> {
+        if !lang.is_empty() {
+            self.set_language(Some(lang));
+        }
+        let units = self.shaping[face.index()]
+            .as_ref()
+            .map_or(1000, |shaping| shaping.units_per_em as u16);
+        let script: [u8; 4] = script.as_bytes().try_into().unwrap_or(*b"Zyyy");
+        let flags = BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT;
+        self.shape(face, units, text, ("", ""), flags, rtl, script)
+            .into_iter()
+            .map(|(cluster, id, advance, dx, dy)| {
+                [
+                    i32::from(id),
+                    cluster as i32,
+                    advance.round() as i32,
+                    dx.round() as i32,
+                    dy.round() as i32,
+                ]
+            })
+            .collect()
     }
 
     /// The coverage mask of one glyph, rendered once and kept.
-    pub fn glyph(&mut self, weight: Weight, size: u16, id: u16) -> &GlyphMask {
-        let key = GlyphKey { weight, id, size };
-        let font = self.fonts.get(weight);
+    pub fn glyph(&mut self, face: Face, size: u16, id: u16) -> &GlyphMask {
+        let key = GlyphKey { face, id, size };
+        let font = self.fonts.face(face);
         let scaler = &mut self.scaler;
         self.cache.entry(key).or_insert_with(|| {
             let mut scaler = scaler
@@ -511,32 +915,189 @@ impl TextEngine {
     }
 }
 
-/// The clusters of one line, moved to start at 0.
-fn line(clusters: &[Cluster], glyphs: &[PlacedGlyph]) -> Line {
-    let Some(first) = clusters.first() else {
-        return Line {
+/// The level of each byte of a paragraph by UAX #9 on a left-to-right
+/// line; empty, meaning all left to right, when it holds no right-to-left
+/// character and no bidirectional formatting character.
+fn paragraph_levels(text: &str) -> Vec<Level> {
+    use unicode_bidi::BidiClass as Class;
+    let needed = text.chars().any(|c| {
+        manyui_core::is_bidi_control(c)
+            || matches!(
+                unicode_bidi::bidi_class(c),
+                Class::R | Class::AL | Class::AN
+            )
+    });
+    if !needed {
+        return Vec::new();
+    }
+    BidiInfo::new(text, Some(Level::ltr())).levels
+}
+
+/// The glyphs of one shaped run as groups: consecutive glyphs of one
+/// cluster, each group spanning the bytes up to the next cluster.
+fn push_groups(
+    shaped: &mut Shaped,
+    text: &str,
+    range: Range<usize>,
+    level: Level,
+    family: Family,
+    glyphs: Vec<Shaped1>,
+) {
+    let mut starts: Vec<u32> = glyphs.iter().map(|glyph| glyph.0).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let length = range.end - range.start;
+    let mut index = 0;
+    while index < glyphs.len() {
+        let cluster = glyphs[index].0;
+        let first = shaped.glyphs.len();
+        let mut pen = 0.0f32;
+        while index < glyphs.len() && glyphs[index].0 == cluster {
+            let (_, id, advance, dx, dy) = glyphs[index];
+            shaped.glyphs.push(PlacedGlyph {
+                family,
+                id,
+                x: pen + dx,
+                y: dy,
+            });
+            pen += advance;
+            index += 1;
+        }
+        let next = starts
+            .iter()
+            .find(|start| **start > cluster)
+            .map_or(length, |start| *start as usize);
+        let bytes = range.start + cluster as usize..range.start + next.min(length);
+        let space = text
+            .get(bytes.clone())
+            .is_some_and(|s| s.chars().all(char::is_whitespace));
+        shaped.groups.push(Group {
+            bytes,
+            level,
+            glyphs: first..shaped.glyphs.len(),
+            advance: pen,
+            space,
+        });
+    }
+}
+
+/// The replacement drawn for a cluster no font draws: one group.
+fn push_replacement(shaped: &mut Shaped, range: Range<usize>, level: Level, glyphs: Vec<Shaped1>) {
+    let first = shaped.glyphs.len();
+    let mut pen = 0.0f32;
+    for (_, id, advance, dx, dy) in glyphs {
+        shaped.glyphs.push(PlacedGlyph {
+            family: Family::Latin,
+            id,
+            x: pen + dx,
+            y: dy,
+        });
+        pen += advance;
+    }
+    shaped.groups.push(Group {
+        bytes: range,
+        level,
+        glyphs: first..shaped.glyphs.len(),
+        advance: pen,
+        space: false,
+    });
+}
+
+/// Break a shaped paragraph into lines no wider than `max_width`, at UAX
+/// #14 opportunities, else between groups; widths are summed in logical
+/// order, then each line is put in visual order.
+fn break_lines(text: &str, shaped: &Shaped, max_width: f32, lines: &mut Vec<Line>) {
+    let groups = &shaped.groups;
+    if groups.is_empty() {
+        lines.push(Line {
             glyphs: Vec::new(),
             width: 0.0,
+        });
+        return;
+    }
+    let mut xs = Vec::with_capacity(groups.len());
+    let mut x = 0.0f32;
+    for group in groups {
+        xs.push(x);
+        x += group.advance;
+    }
+    // Break opportunities, as "a line may start at this group".
+    let mut allowed = vec![false; groups.len()];
+    let mut index = 0;
+    for (offset, opportunity) in linebreaks(text) {
+        if !matches!(opportunity, BreakOpportunity::Allowed) {
+            continue;
+        }
+        while index < groups.len() && groups[index].bytes.start < offset {
+            index += 1;
+        }
+        if let Some(slot) = allowed.get_mut(index) {
+            if groups[index].bytes.start == offset {
+                *slot = true;
+            }
+        }
+    }
+    let n = groups.len();
+    let mut start = 0;
+    while start < n {
+        let mut end = start;
+        let mut last_break = None;
+        let mut ink_end = xs[start];
+        while end < n {
+            if end > start && allowed[end] {
+                last_break = Some(end);
+            }
+            let group = &groups[end];
+            let next_ink = if group.space {
+                ink_end
+            } else {
+                xs[end] + group.advance
+            };
+            if end > start && next_ink - xs[start] > max_width {
+                break;
+            }
+            ink_end = next_ink;
+            end += 1;
+        }
+        let cut = if end == n {
+            n
+        } else {
+            last_break.unwrap_or(end)
         };
-    };
-    let origin = first.x;
-    let width = clusters
+        lines.push(line(&groups[start..cut], &shaped.glyphs));
+        start = cut;
+        while start < n && groups[start].space {
+            start += 1;
+        }
+    }
+}
+
+/// The groups of one line, trailing spaces left out, in visual order from
+/// 0.
+fn line(groups: &[Group], glyphs: &[PlacedGlyph]) -> Line {
+    let end = groups
         .iter()
-        .rev()
-        .find(|cluster| !cluster.space)
-        .map_or(0.0, |cluster| cluster.x + cluster.advance - origin);
-    let placed = clusters
-        .iter()
-        .flat_map(|cluster| glyphs[cluster.glyphs.clone()].iter())
-        .map(|glyph| PlacedGlyph {
-            id: glyph.id,
-            x: glyph.x - origin,
-            y: glyph.y,
-        })
-        .collect();
+        .rposition(|group| !group.space)
+        .map_or(0, |index| index + 1);
+    let groups = &groups[..end];
+    let levels: Vec<Level> = groups.iter().map(|group| group.level).collect();
+    let mut placed = Vec::new();
+    let mut pen = 0.0f32;
+    for index in visual_order(&levels) {
+        let group = &groups[index];
+        placed.extend(
+            glyphs[group.glyphs.clone()]
+                .iter()
+                .map(|glyph| PlacedGlyph {
+                    x: pen + glyph.x,
+                    ..*glyph
+                }),
+        );
+        pen += group.advance;
+    }
     Line {
         glyphs: placed,
-        width,
+        width: pen,
     }
 }
 
@@ -549,7 +1110,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_controls_right_to_left_and_missing_glyphs() {
+    fn strict_text_refuses_controls_right_to_left_and_missing_glyphs() {
         let fonts = Fonts::noto_sans().unwrap();
         assert_eq!(check(&fonts, Weight::Regular, "Disque : « sda »…"), Ok(()));
         assert_eq!(
@@ -567,7 +1128,10 @@ mod tests {
         );
         assert_eq!(
             check(&fonts, Weight::Regular, "✓ fait"),
-            Err(TextIssue::Glyph)
+            Err(TextIssue::Glyph {
+                script: "Common",
+                offset: 0
+            })
         );
     }
 
@@ -623,12 +1187,12 @@ mod tests {
         let a = fonts.get(Weight::Regular).charmap().map('a');
         let space = fonts.get(Weight::Regular).charmap().map(' ');
         assert!(engine
-            .glyph(Weight::Regular, 18, a)
+            .glyph(Face::latin(Weight::Regular), 18, a)
             .data
             .iter()
             .any(|v| *v > 0));
         assert!(engine
-            .glyph(Weight::Regular, 18, space)
+            .glyph(Face::latin(Weight::Regular), 18, space)
             .data
             .iter()
             .all(|v| *v == 0));

@@ -4,8 +4,14 @@
 //! no-break space before the colon (MUI-049), and a tree, a table and
 //! tiles at 800 × 600 in light and dark (MUI-053), and a table whose
 //! missing glyphs are replaced, opted in, in light, and a form of text
-//! entries at 1024 × 768 in light and dark (MUI-048). Pixels are compared
-//! exactly.
+//! entries at 1024 × 768 in light and dark (MUI-048), and text in both
+//! directions, a right-to-left screen in Arabic and a left-to-right one
+//! holding Hebrew and Arabic names, at 1024 × 768 in light and dark
+//! (MUI-057). Pixels are compared exactly.
+//!
+//! Every text is shaped by harfrust since MUI-057 stage 4, Latin included,
+//! so every golden changed once with it (one release note for the
+//! products, whose own capture goldens change with the bump).
 //!
 //! The schemes are the built-in light and dark ones: they are not any
 //! product's look, which comes from its brand style.
@@ -355,6 +361,7 @@ fn screens_match_their_golden_images() {
             let mut renderer = GraphicalRenderer::new(
                 Fonts::noto_sans().unwrap(),
                 style.clone(),
+                MissingGlyphs::Replace,
                 width,
                 height,
                 None,
@@ -565,6 +572,7 @@ fn collections_match_their_golden_images() {
             let mut renderer = GraphicalRenderer::new(
                 Fonts::noto_sans().unwrap(),
                 style.clone(),
+                MissingGlyphs::Replace,
                 width,
                 height,
                 None,
@@ -590,8 +598,9 @@ fn collections_match_their_golden_images() {
     );
 }
 
-/// Opted in (`MissingGlyphs::Replace`), file names the font cannot draw
-/// show one replacement character per missing character, in light.
+/// File names no embedded font draws show one replacement character per
+/// grapheme cluster (`MissingGlyphs::Replace`, the default since MUI-057
+/// stage 4), in light.
 #[test]
 fn replaced_glyphs_match_their_golden_image() {
     let update = std::env::var_os("MANYUI_RASTER_UPDATE_GOLDENS").is_some();
@@ -622,9 +631,15 @@ fn replaced_glyphs_match_their_golden_image() {
         focused: Some("b".into()),
     };
     let screen = document("replaced", "Fichiers", vec![table], vec![]);
-    let mut renderer =
-        GraphicalRenderer::new(Fonts::noto_sans().unwrap(), Style::light(), 800, 600, None)
-            .unwrap();
+    let mut renderer = GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        Style::light(),
+        MissingGlyphs::Replace,
+        800,
+        600,
+        None,
+    )
+    .unwrap();
     renderer.set_missing_glyphs(MissingGlyphs::Replace);
     let mut gate = ControllerGate::new(screen).unwrap();
     let token = renderer.draw(&mut gate, &FRENCH).unwrap();
@@ -698,9 +713,15 @@ fn a_drawing_matches_its_golden_images() {
     let mut failures = Vec::new();
     for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
         let (width, height) = (800, 600);
-        let mut renderer =
-            GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, width, height, None)
-                .unwrap();
+        let mut renderer = GraphicalRenderer::new(
+            Fonts::noto_sans().unwrap(),
+            style,
+            MissingGlyphs::Replace,
+            width,
+            height,
+            None,
+        )
+        .unwrap();
         let mut gate = ControllerGate::new(drawing_screen()).unwrap();
         let token = renderer.draw(&mut gate, &FRENCH).unwrap();
         gate.presented(token).unwrap();
@@ -894,6 +915,7 @@ fn instruments_match_their_golden_images() {
             let mut renderer = GraphicalRenderer::new(
                 Fonts::noto_sans().unwrap(),
                 style.clone(),
+                MissingGlyphs::Replace,
                 width,
                 height,
                 None,
@@ -964,9 +986,15 @@ fn a_form_with_text_entries_matches_its_golden_images() {
     let mut failures = Vec::new();
     for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
         let (width, height) = (1024, 768);
-        let mut renderer =
-            GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, width, height, None)
-                .unwrap();
+        let mut renderer = GraphicalRenderer::new(
+            Fonts::noto_sans().unwrap(),
+            style,
+            MissingGlyphs::Replace,
+            width,
+            height,
+            None,
+        )
+        .unwrap();
         let mut gate = ControllerGate::new(text_entry_screen()).unwrap();
         let token = renderer.draw(&mut gate, &FRENCH_NNBSP).unwrap();
         gate.presented(token).unwrap();
@@ -976,6 +1004,154 @@ fn a_form_with_text_entries_matches_its_golden_images() {
             write_png(&path, w, h, &rgb);
         } else if read_png(&path) != Some((w, h, rgb)) {
             failures.push(path.display().to_string());
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "differs from its golden: {failures:#?}"
+    );
+}
+
+/// Labels in Arabic, for the right-to-left screen.
+const ARABIC: Labels<'static> = Labels {
+    unavailable: "غير متاح",
+    warning: "تنبيه",
+    separator: ": ",
+    ok: "موافق",
+    back: "رجوع",
+    ..FRENCH
+};
+
+/// A table of file names in both directions, as a file manager shows them.
+fn names_table(id: &str, headers: (&str, &str), rows: &[(&str, &str, &str)]) -> Widget {
+    Widget::Table {
+        id: id.into(),
+        columns: vec![
+            column(headers.0, Align::Start),
+            column(headers.1, Align::End),
+        ],
+        sort: None,
+        rows: rows
+            .iter()
+            .map(|(id, name, size)| TableRow {
+                id: (*id).into(),
+                cells: vec![(*name).into(), (*size).into()],
+            })
+            .collect(),
+        window: None,
+        focused: Some(rows[1].0.into()),
+    }
+}
+
+/// Text in both directions (MUI-057, UT-33): a right-to-left screen in
+/// Arabic (`dir` rtl, `lang` ar), with marks, Arabic-Indic digits, Hebrew
+/// and Latin file names and a text entry; and a left-to-right screen in
+/// French holding Hebrew and Arabic names, a mixed-direction file name, an
+/// emoji drawn as one U+FFFD, and the same override applied in a public
+/// text and shown escaped in a text marked literal. The layout itself is
+/// not mirrored in this stage (UT-20).
+fn unicode_screens() -> [(&'static str, Document, Labels<'static>); 2] {
+    let entry = Widget::TextEntry {
+        id: "device".into(),
+        label: "اسم الجهاز".into(),
+        value: "خادم-١٢".into(),
+        caret: 7,
+        max_length: 64,
+        enabled: true,
+        error: None,
+    };
+    let rtl = document(
+        "rtl",
+        "إعدادات القرص",
+        vec![
+            text("intro", "اختر القرص الذي سيُثبَّت عليه النظام."),
+            names_table(
+                "files",
+                ("الاسم", "الحجم"),
+                &[
+                    ("a", "صور العائلة", "4,8 GB"),
+                    ("b", "تقرير ٢٠٢٦.pdf", "١٢ MB"),
+                    (
+                        "c",
+                        "\u{5EA}\u{5DE}\u{5D5}\u{5E0}\u{5D5}\u{5EA}.zip",
+                        "3 MB",
+                    ),
+                    ("d", "notes-ملاحظات.txt", "4 KB"),
+                ],
+            ),
+            entry,
+            Widget::Warning {
+                id: "erase".into(),
+                text: "سيتم مسح كل البيانات على القرص.".into(),
+            },
+        ],
+        vec![hints("Tab : تنقل  Enter : تأكيد")],
+    )
+    .with_dir(manyui_core::Direction::Rtl)
+    .with_lang("ar")
+    .unwrap()
+    .with_ok()
+    .with_back();
+    let ltr = document(
+        "ltr",
+        "Fichiers partagés",
+        vec![
+            text("intro", "Noms de fichiers dans les deux sens :"),
+            names_table(
+                "files",
+                ("Nom", "Taille"),
+                &[
+                    (
+                        "a",
+                        "\u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{5E2}\u{5D5}\u{5DC}\u{5DD}.txt",
+                        "2 Ko",
+                    ),
+                    ("b", "\u{5D3}\u{5D5}\u{5D7}-2024.pdf", "48 Ko"),
+                    ("c", "تقرير ٣٤٥.odt", "1,2 Mo"),
+                    ("d", "photo \u{1F4F7}.jpg", "3,1 Mo"),
+                ],
+            ),
+            text("applied", "Modèle : ABC\u{202E}123-XY"),
+            text("literal", "Modèle : ABC\u{202E}123-XY"),
+            text("bell", "Une cloche : \u{7}, une tabulation :\u{9}fin."),
+        ],
+        vec![hints("Tab : changer  Entrée : valider")],
+    )
+    .with_lang("fr")
+    .unwrap()
+    .with_literal("literal")
+    .unwrap()
+    .with_ok();
+    [("rtl", rtl, ARABIC), ("ltr", ltr, FRENCH)]
+}
+
+#[test]
+fn text_in_both_directions_matches_its_golden_images() {
+    let update = std::env::var_os("MANYUI_RASTER_UPDATE_GOLDENS").is_some();
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    let mut failures = Vec::new();
+    for (name, document, labels) in unicode_screens() {
+        for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
+            let (width, height) = (1024, 768);
+            let mut renderer = GraphicalRenderer::new(
+                Fonts::noto_sans().unwrap(),
+                style,
+                MissingGlyphs::Replace,
+                width,
+                height,
+                None,
+            )
+            .unwrap();
+            let mut gate = ControllerGate::new(document.clone()).unwrap();
+            let token = renderer.draw(&mut gate, &labels).unwrap();
+            gate.presented(token).unwrap();
+            let (w, h, rgb) = png_bytes(&renderer);
+            let path = directory.join(format!("unicode-{name}-{scheme}-{width}x{height}.png"));
+            if update {
+                write_png(&path, w, h, &rgb);
+            } else if read_png(&path) != Some((w, h, rgb)) {
+                failures.push(path.display().to_string());
+            }
         }
     }
     assert!(

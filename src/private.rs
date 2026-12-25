@@ -32,7 +32,7 @@ use swash::FontRef;
 use zeroize::Zeroizing;
 
 use crate::canvas::{Canvas, Clip};
-use crate::font::Weight;
+use crate::font::{Face, Weight};
 use crate::layout::{self, Look, Op, SlotSize};
 use crate::text::{Line, MissingGlyphs, TextEngine};
 use crate::{
@@ -176,8 +176,13 @@ impl GraphicalRenderer {
             return Err(DrawError::CanvasSize);
         }
         // A private draw never replaces a missing glyph: refused whole.
+        // Its text is strict, as before MUI-057: right-to-left text,
+        // bidirectional formatting characters and controls refuse too
+        // (UT-15).
         let missing = self.engine.set_missing(MissingGlyphs::Refuse);
+        let strict = self.engine.set_strict(true);
         let drawn = self.draw_private_refusing(gate, view, labels, frame);
+        self.engine.set_strict(strict);
         self.engine.set_missing(missing);
         drawn
     }
@@ -322,7 +327,7 @@ fn warm_alphabet(engine: &mut TextEngine, size: u16) {
     for c in alphabet {
         let id = charmap.map(c);
         if id != 0 {
-            engine.glyph(Weight::Bold, size, id);
+            engine.glyph(Face::latin(Weight::Bold), size, id);
         }
     }
 }
@@ -354,10 +359,13 @@ fn private_text(
     let mut line_start = 0usize;
     // The first glyph after the last break of this line, and its pen.
     let mut last_break: Option<(usize, f32)> = None;
-    for c in text.chars() {
+    for (offset, c) in text.chars().enumerate() {
         let id = charmap.map(c);
         if id == 0 {
-            return Err(DrawError::MissingGlyph);
+            return Err(DrawError::MissingGlyph {
+                script: "Latin",
+                offset: offset as u32,
+            });
         }
         let advance = metrics.advance_width(id);
         if c != ' ' && pen + advance > max_width {
@@ -424,7 +432,7 @@ fn paint_block(
                 let end = starts.get(row + 1).map_or(ids.len(), |end| *end as usize);
                 let baseline = y + row as i32 * line + ascent;
                 for (id, pen) in ids[start..end].iter().zip(&xs[start..end]) {
-                    let mask = engine.glyph(Weight::Bold, *size, *id);
+                    let mask = engine.glyph(Face::latin(Weight::Bold), *size, *id);
                     if mask.width == 0 || mask.height == 0 {
                         continue;
                     }
@@ -551,6 +559,7 @@ mod tests {
         GraphicalRenderer::new(
             Fonts::noto_sans().unwrap(),
             Style::light(),
+            crate::MissingGlyphs::Replace,
             WIDTH,
             HEIGHT,
             None,
@@ -650,8 +659,29 @@ mod tests {
 
     #[test]
     fn a_private_draw_never_replaces_a_missing_glyph() {
-        let mut renderer = renderer();
-        renderer.set_missing_glyphs(crate::MissingGlyphs::Replace);
+        // Strict whatever the host chose at construction or since (UT-15).
+        use crate::MissingGlyphs::{Refuse, Replace};
+        for (built, set) in [(Replace, None), (Refuse, None), (Refuse, Some(Replace))] {
+            let mut renderer = GraphicalRenderer::new(
+                Fonts::noto_sans().unwrap(),
+                Style::light(),
+                built,
+                WIDTH,
+                HEIGHT,
+                None,
+            )
+            .unwrap();
+            if let Some(set) = set {
+                renderer.set_missing_glyphs(set);
+            }
+            let chosen = set.unwrap_or(built);
+            refuses_a_missing_glyph(&mut renderer);
+            // The host's choice is kept for the public draws.
+            assert_eq!(renderer.missing_glyphs(), chosen);
+        }
+    }
+
+    fn refuses_a_missing_glyph(renderer: &mut GraphicalRenderer) {
         let view = notice(None, KEY);
         let mut root = view.document().root().clone();
         if let Widget::Group { children, .. } = &mut root {
@@ -673,9 +703,11 @@ mod tests {
         let mut frame = PrivateFrame::new(WIDTH, HEIGHT).unwrap();
         assert_eq!(
             renderer.draw_private(&mut gate, &view, &Labels::english(), &mut frame),
-            Err(DrawError::MissingGlyph)
+            Err(DrawError::MissingGlyph {
+                script: "Han",
+                offset: 13
+            })
         );
-        assert_eq!(renderer.missing_glyphs(), crate::MissingGlyphs::Replace);
     }
 
     #[test]
@@ -683,6 +715,7 @@ mod tests {
         let mut renderer = GraphicalRenderer::new(
             Fonts::noto_sans().unwrap(),
             Style::light(),
+            crate::MissingGlyphs::Replace,
             WIDTH,
             360,
             None,

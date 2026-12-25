@@ -169,11 +169,27 @@ fn treemap(selected: Option<&str>, revision: u64) -> Document {
 }
 
 fn renderer(style: Style) -> GraphicalRenderer {
-    GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, WIDTH, HEIGHT, None).unwrap()
+    GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        style,
+        crate::MissingGlyphs::Replace,
+        WIDTH,
+        HEIGHT,
+        None,
+    )
+    .unwrap()
 }
 
 fn renderer_at(style: Style, width: u32, height: u32) -> GraphicalRenderer {
-    GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, width, height, None).unwrap()
+    GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        style,
+        crate::MissingGlyphs::Replace,
+        width,
+        height,
+        None,
+    )
+    .unwrap()
 }
 
 /// The plan a draw of the gate's document lays out.
@@ -229,6 +245,7 @@ fn trees_tables_and_tiles_are_drawn_whole() {
 #[test]
 fn text_that_cannot_be_drawn_refuses_the_whole_frame() {
     let mut renderer = renderer(Style::light());
+    renderer.set_missing_glyphs(crate::MissingGlyphs::Refuse);
     let mut gate = shown(&mut renderer, files(3, 0, 3, 1, None));
     let before = renderer.pixels().to_vec();
     let mut bad = files(3, 0, 3, 2, None);
@@ -243,31 +260,43 @@ fn text_that_cannot_be_drawn_refuses_the_whole_frame() {
     }
     gate.replace_document(bad);
     let error = renderer.draw(&mut gate, &Labels::english()).unwrap_err();
-    assert_eq!(error, DrawError::MissingGlyph);
-    assert!(renderer.pixels() == before.as_slice());
-    // A line feed in a cell is refused too: rows are one line.
-    let mut renderer = renderer_at(Style::light(), WIDTH, HEIGHT);
-    let table = Document::new(
-        "lf".into(),
-        "T".into(),
-        Widget::Table {
-            id: "t".into(),
-            columns: vec![column("Nom", Align::Start)],
-            sort: None,
-            rows: vec![TableRow {
-                id: "a".into(),
-                cells: vec!["deux\nlignes".into()],
-            }],
-            window: None,
-            focused: None,
-        },
-    )
-    .unwrap();
-    let mut gate = ControllerGate::new(table).unwrap();
     assert_eq!(
-        renderer.draw(&mut gate, &Labels::english()),
-        Err(DrawError::ControlCharacter)
+        error,
+        DrawError::MissingGlyph {
+            script: "Common",
+            offset: 0
+        }
     );
+    assert!(!format!("{error:?}").contains("SECRET-MARKER"));
+    assert!(renderer.pixels() == before.as_slice());
+    // A line feed in a cell is drawn as its escape (MUI-057, UT-02):
+    // rows are one line.
+    let table = |cell: &str| {
+        Document::new(
+            "lf".into(),
+            "T".into(),
+            Widget::Table {
+                id: "t".into(),
+                columns: vec![column("Nom", Align::Start)],
+                sort: None,
+                rows: vec![TableRow {
+                    id: "a".into(),
+                    cells: vec![cell.into()],
+                }],
+                window: None,
+                focused: None,
+            },
+        )
+        .unwrap()
+    };
+    let pixels = |document: Document| {
+        let mut renderer = renderer_at(Style::light(), WIDTH, HEIGHT);
+        let mut gate = ControllerGate::new(document).unwrap();
+        let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+        gate.presented(token).unwrap();
+        renderer.pixels().to_vec()
+    };
+    assert!(pixels(table("deux\nlignes")) == pixels(table("deux<LF>lignes")));
 }
 
 #[test]

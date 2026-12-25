@@ -11,6 +11,7 @@ fn renderer() -> GraphicalRenderer {
     GraphicalRenderer::new(
         Fonts::noto_sans().unwrap(),
         Style::light(),
+        MissingGlyphs::Replace,
         WIDTH,
         HEIGHT,
         None,
