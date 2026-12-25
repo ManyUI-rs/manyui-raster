@@ -171,7 +171,10 @@ fn the_texts_are_public_and_match_the_drawing() {
         ]
     };
     assert_eq!(kpi_difference_text(&kpi(92.0)).as_deref(), Some("+2"));
-    assert_eq!(kpi_difference_text(&kpi(88.5)).as_deref(), Some("\u{2212}1.5"));
+    assert_eq!(
+        kpi_difference_text(&kpi(88.5)).as_deref(),
+        Some("\u{2212}1.5")
+    );
     assert_eq!(kpi_difference_text(&kpi(90.0)).as_deref(), Some("0"));
     assert_eq!(kpi_difference_text(&[]), None);
 }
