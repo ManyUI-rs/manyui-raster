@@ -716,3 +716,189 @@ fn a_drawing_matches_its_golden_images() {
         "differs from its golden: {failures:#?}"
     );
 }
+
+/// A plant screen (MUI-056): one instrument of most stage-1 kinds, with
+/// ranges of every role, limits, a setpoint, markers, and lamps on,
+/// blinking and off. Drawn tall, so that every instrument is in view.
+fn instruments_screen() -> Document {
+    use manyui_core::{InstrumentKind, Range, RangeRole, TraitValue};
+    let n = TraitValue::Number;
+    let t = |text: &str| TraitValue::Text(text.into());
+    let instrument = |id: &str,
+                      kind: InstrumentKind,
+                      (name, text, display): (&str, &str, Option<&str>),
+                      ranges: Vec<Range>,
+                      traits: Vec<(&str, TraitValue)>| Widget::Instrument {
+        id: id.into(),
+        kind,
+        name: name.into(),
+        text: text.into(),
+        display: display.map(str::to_owned),
+        ranges,
+        traits: traits
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    };
+    let range = |from, to, role| Range { from, to, role };
+    let scale = || {
+        vec![
+            range(0.0, 6.0, RangeRole::Normal),
+            range(6.0, 8.0, RangeRole::Warning),
+            range(8.0, 10.0, RangeRole::Alarm),
+        ]
+    };
+    document(
+        "plant",
+        "Station de pompage",
+        vec![
+            instrument(
+                "pressure",
+                InstrumentKind::Gauge,
+                ("Pression d’entrée", "4,2 bar, normale", Some("4,2 bar")),
+                scale(),
+                vec![
+                    ("value", n(4.2)),
+                    ("max", n(10.0)),
+                    ("ticks", n(10.0)),
+                    ("lo", n(1.0)),
+                    ("hi", n(7.0)),
+                    ("hihi", n(9.0)),
+                    ("setpoint", n(5.0)),
+                ],
+            ),
+            instrument(
+                "flow",
+                InstrumentKind::Meter,
+                ("Débit", "38 m³/h", Some("38 m³/h")),
+                Vec::new(),
+                vec![("value", n(38.0)), ("max", n(60.0)), ("ticks", n(6.0))],
+            ),
+            instrument(
+                "speed",
+                InstrumentKind::Gauge,
+                ("Vitesse", "1 450 tr/min", Some("1 450 tr/min")),
+                vec![range(1600.0, 1800.0, RangeRole::Alarm)],
+                vec![
+                    ("value", n(1450.0)),
+                    ("max", n(1800.0)),
+                    ("variant", t("semicircular")),
+                ],
+            ),
+            instrument(
+                "level",
+                InstrumentKind::Tank,
+                ("Niveau", "1,2 m (bas 0,5 m, haut 4,5 m)", Some("1,2 m")),
+                vec![
+                    range(0.0, 0.5, RangeRole::Alarm),
+                    range(4.5, 5.0, RangeRole::Warning),
+                ],
+                vec![
+                    ("value", n(1.2)),
+                    ("max", n(5.0)),
+                    ("lo", n(0.5)),
+                    ("hi", n(4.5)),
+                    ("markers", TraitValue::Array(vec![n(2.5)])),
+                ],
+            ),
+            instrument(
+                "temperature",
+                InstrumentKind::Thermometer,
+                ("Température", "62 °C", None),
+                vec![range(80.0, 120.0, RangeRole::Warning)],
+                vec![("value", n(62.0)), ("step", n(1.0))],
+            ),
+            instrument(
+                "tower",
+                InstrumentKind::Stacklight,
+                ("Colonne lumineuse", "Défaut en cours, marche", None),
+                Vec::new(),
+                vec![
+                    (
+                        "value",
+                        TraitValue::Array(vec![t("blink"), t("off"), t("on")]),
+                    ),
+                    (
+                        "labels",
+                        TraitValue::Array(vec![t("Défaut"), t("Attention"), t("Marche")]),
+                    ),
+                ],
+            ),
+            instrument(
+                "pump",
+                InstrumentKind::Led,
+                ("Pompe 1", "En marche", Some("Marche")),
+                Vec::new(),
+                vec![("value", TraitValue::Bool(true))],
+            ),
+            instrument(
+                "spare",
+                InstrumentKind::Led,
+                ("Pompe 2", "À l’arrêt", Some("Arrêt")),
+                Vec::new(),
+                vec![("value", TraitValue::Bool(false)), ("shape", t("square"))],
+            ),
+            instrument(
+                "cells",
+                InstrumentKind::Bargraph,
+                ("Charge des lignes", "A 40 %, B 75 %, C 90 %", None),
+                vec![range(80.0, 100.0, RangeRole::Alarm)],
+                vec![
+                    ("value", TraitValue::Array(vec![n(40.0), n(75.0), n(90.0)])),
+                    ("bars", TraitValue::Array(vec![t("A"), t("B"), t("C")])),
+                    ("unit", t("%")),
+                ],
+            ),
+            instrument(
+                "counter",
+                InstrumentKind::Sevensegment,
+                ("Compteur", "12 345,6 m³", Some("12 345,6")),
+                Vec::new(),
+                vec![("value", n(12345.6))],
+            ),
+            instrument(
+                "yield",
+                InstrumentKind::Kpitile,
+                ("Rendement", "92 %, 2 points au-dessus de l’objectif", Some("92 %")),
+                Vec::new(),
+                vec![("value", n(92.0)), ("target", n(90.0))],
+            ),
+            instrument(
+                "valve",
+                InstrumentKind::Fillslide,
+                ("Ouverture de vanne", "35 %", None),
+                Vec::new(),
+                vec![("value", n(35.0)), ("unit", t("%")), ("step", n(1.0))],
+            ),
+        ],
+        vec![],
+    )
+}
+
+#[test]
+fn instruments_match_their_golden_images() {
+    let update = std::env::var_os("MANYUI_RASTER_UPDATE_GOLDENS").is_some();
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    let mut failures = Vec::new();
+    for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
+        let (width, height) = (1024, 3200);
+        let mut renderer =
+            GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, width, height, None)
+                .unwrap();
+        let mut gate = ControllerGate::new(instruments_screen()).unwrap();
+        let token = renderer.draw(&mut gate, &FRENCH).unwrap();
+        gate.presented(token).unwrap();
+        assert!(renderer.targets().instrument_fallbacks().is_empty());
+        let (w, h, rgb) = png_bytes(&renderer);
+        let path = directory.join(format!("instruments-{scheme}-{width}x{height}.png"));
+        if update {
+            write_png(&path, w, h, &rgb);
+        } else if read_png(&path) != Some((w, h, rgb)) {
+            failures.push(path.display().to_string());
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "differs from its golden: {failures:#?}"
+    );
+}

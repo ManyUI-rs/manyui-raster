@@ -85,6 +85,10 @@ pub enum Role {
     /// A drawing area (MUI-055): named, described by the host's text
     /// equivalent. Pen input goes to the host; it has no action here.
     Drawing,
+    /// An instrument (MUI-056): named, its value the host's `display` or
+    /// the value as drawn, described by the host's text equivalent. It
+    /// has no action.
+    Instrument,
 }
 
 /// A rectangle on the canvas, in pixels. It may lie outside the canvas, or
@@ -451,6 +455,22 @@ impl TreeBuilder<'_, '_> {
             Widget::Drawing { name, text, .. } => {
                 let placed = self.placed(id);
                 let mut node = AccessNode::new(format!("widget:{id}"), Role::Drawing, name.clone());
+                node.description = Some(text.clone());
+                self.push(node, placed)
+            }
+            Widget::Instrument {
+                kind,
+                name,
+                text,
+                display,
+                traits,
+                ..
+            } => {
+                let placed = self.placed(id);
+                let mut node =
+                    AccessNode::new(format!("widget:{id}"), Role::Instrument, name.clone());
+                node.value =
+                    crate::layout::instruments::value_text(*kind, traits, display.as_deref());
                 node.description = Some(text.clone());
                 self.push(node, placed)
             }
