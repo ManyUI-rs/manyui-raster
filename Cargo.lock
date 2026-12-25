@@ -144,15 +144,16 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "manyui-core"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=802f647972f6be9d8ee819eb995c3bce55cbd2ef#802f647972f6be9d8ee819eb995c3bce55cbd2ef"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=ed39b332efd8533345bcf80c8339fe0f2ac068a8#ed39b332efd8533345bcf80c8339fe0f2ac068a8"
 dependencies = [
+ "unicode-segmentation",
  "zeroize",
 ]
 
 [[package]]
 name = "manyui-gate"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=802f647972f6be9d8ee819eb995c3bce55cbd2ef#802f647972f6be9d8ee819eb995c3bce55cbd2ef"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=ed39b332efd8533345bcf80c8339fe0f2ac068a8#ed39b332efd8533345bcf80c8339fe0f2ac068a8"
 dependencies = [
  "manyui-core",
 ]
@@ -417,6 +418,12 @@ name = "unicode-linebreak"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 
 [[package]]
 name = "usvg"

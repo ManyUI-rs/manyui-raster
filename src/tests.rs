@@ -760,7 +760,7 @@ fn a_click_acts_only_on_the_frame_that_shows_its_focus() {
     let key = clicks.press(targets.hit(ok.0, ok.1), 1000).unwrap();
     assert_eq!(gate.handle(key), Ok(RasterOutcome::Continue));
     let release = clicks.release(targets.hit(ok.0, ok.1), 1080).unwrap();
-    assert_eq!(gate.handle(release), Err(GateError::UnseenFocus));
+    assert_eq!(gate.handle(release.clone()), Err(GateError::UnseenFocus));
     // Once that frame is presented, the click on OK selects the selected
     // option, as Enter does.
     let token = renderer.draw(&mut gate, &Labels::english()).unwrap();

@@ -109,6 +109,16 @@ struct Cluster {
     glyphs: std::ops::Range<usize>,
 }
 
+/// A text entry's value laid out on one line, unbroken (MUI-048).
+#[derive(Clone, Debug)]
+pub(crate) struct Run {
+    /// The glyphs; `width` is the pen's advance, trailing spaces included.
+    pub line: Line,
+    /// Each caret position of the value (`manyui_core::entry_boundaries`),
+    /// in order, and the pen's x there from the run's start.
+    pub carets: Vec<(u32, f32)>,
+}
+
 /// Vertical metrics of one size, in whole pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LineMetrics {
@@ -284,6 +294,85 @@ impl TextEngine {
     pub fn width(&mut self, weight: Weight, size: u16, text: &str) -> Result<f32, TextIssue> {
         let lines = self.lines(weight, size, &text.replace('\n', " "), f32::INFINITY)?;
         Ok(lines.iter().map(|line| line.width).fold(0.0, f32::max))
+    }
+
+    /// Lay a text entry's value out on one line, unbroken, with the pen's
+    /// position at each of its caret positions (MUI-048). Checked as
+    /// [`Self::lines`] checks text; a grapheme cluster holding a character
+    /// the font lacks is drawn as one U+FFFD when the host opted in, and
+    /// its caret positions stay those of the value.
+    pub fn run(&mut self, weight: Weight, size: u16, text: &str) -> Result<Run, TextIssue> {
+        let boundaries = manyui_core::entry_boundaries(text);
+        let bytes: Vec<usize> = text
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain(std::iter::once(text.len()))
+            .collect();
+        // The text as drawn, and where each caret position starts in it.
+        let mut shown = String::with_capacity(text.len());
+        let mut starts = Vec::with_capacity(boundaries.len());
+        for pair in boundaries.windows(2) {
+            starts.push(shown.len());
+            let from = bytes.get(pair[0] as usize).copied().unwrap_or(text.len());
+            let to = bytes.get(pair[1] as usize).copied().unwrap_or(text.len());
+            let cluster = &text[from..to];
+            match self.missing {
+                MissingGlyphs::Refuse => {
+                    check(&self.fonts, weight, cluster)?;
+                    shown.push_str(cluster);
+                }
+                MissingGlyphs::Replace => shown.push_str(&replaced(&self.fonts, weight, cluster)?),
+            }
+        }
+        starts.push(shown.len());
+        let font = self.fonts.get(weight);
+        let mut shaper = self
+            .shaper
+            .builder(font)
+            .script(Script::Latin)
+            .size(f32::from(size))
+            .build();
+        shaper.add_str(&shown);
+        let mut glyphs: Vec<PlacedGlyph> = Vec::new();
+        // Each shaped cluster: where it starts in `shown`, and the pen there.
+        let mut clusters: Vec<(usize, f32)> = Vec::new();
+        let mut pen = 0.0f32;
+        shaper.shape_with(|cluster| {
+            clusters.push((cluster.source.start as usize, pen));
+            for glyph in cluster.glyphs {
+                glyphs.push(PlacedGlyph {
+                    id: glyph.id,
+                    x: pen + glyph.x,
+                    y: glyph.y,
+                });
+                pen += glyph.advance;
+            }
+        });
+        clusters.sort_by_key(|cluster| cluster.0);
+        // The pen at byte `at` of `shown`: a cluster's start, or a share of
+        // the cluster holding it (a ligature across clusters of the value).
+        let pen_at = |at: usize| -> f32 {
+            let next = clusters.partition_point(|cluster| cluster.0 < at);
+            let before = next.checked_sub(1).map(|index| clusters[index]);
+            match (before, clusters.get(next)) {
+                (_, Some(&(start, x))) if start == at => x,
+                (Some((start, x)), after) => {
+                    let (end, end_x) = after.map_or((shown.len(), pen), |&(end, x)| (end, x));
+                    let share = (at - start) as f32 / (end - start).max(1) as f32;
+                    x + (end_x - x) * share
+                }
+                (None, _) => 0.0,
+            }
+        };
+        let carets = boundaries
+            .iter()
+            .zip(&starts)
+            .map(|(position, start)| (*position, pen_at(*start)))
+            .collect();
+        Ok(Run {
+            line: Line { glyphs, width: pen },
+            carets,
+        })
     }
 
     fn paragraph(

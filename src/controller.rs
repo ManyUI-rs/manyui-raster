@@ -46,10 +46,35 @@
 //! second click of a double click. The item a target names is found in
 //! the gate's document, which is the one the frame on screen drew: a new
 //! document closes keys until its frame is presented.
+//!
+//! # Text entries (MUI-048)
+//!
+//! Each enabled `Widget::TextEntry`, of the body then of the footer, in
+//! document order, is a zone of its own: Tab and Shift+Tab go through the
+//! trees, tables and tiles, the entries, the list, Back and OK. Focus
+//! starts in the first tree, table or tiles, else in the first entry. An
+//! entry never keeps a value: every key it takes gives an
+//! [`RasterOutcome::Entry`] with a relative edit, checked against the
+//! document shown (`Document::check_entry_intent`), and the host answers
+//! with a new revision of the screen. [`RasterKey::Edit`] inserts committed
+//! text, deletes or moves the caret; Left, Right, Top and Bottom move the
+//! caret by grapheme cluster, to the start and to the end; `ZoomOut`
+//! (Backspace) deletes back; Activate is the screen's Enter. A press in an
+//! entry's box ([`Target::Entry`]) focuses it and puts the caret at the
+//! nearest grapheme-cluster boundary.
+//!
+//! While edits are in flight (made on a document with a revision and not
+//! answered yet: each new revision of the screen counts one off), keys
+//! that would act on a value the person has not seen are held, as in the
+//! text console: Activate, `ZoomOut` outside an entry and a press that
+//! acts. Only the latest is kept; an edit drops it, and
+//! [`RasterController::release`] or [`RasterKey::ReleaseHeld`] gives it
+//! once every answer has arrived. Cancel and Interrupt are never held.
+//! Without revisions nothing is held.
 
 use manyui_core::{
-    Document, ItemAction, ItemIntent, ListFocus, ListKey, Screen, Select, TileFocus, TileKey,
-    Widget,
+    CaretMove, Document, EntryIntent, ItemAction, ItemIntent, ListFocus, ListKey, Screen, Select,
+    TextEdit, TileFocus, TileKey, Widget,
 };
 use manyui_gate::{Controller, FocusRefused, KeyKind, StaleScreen};
 
@@ -75,18 +100,41 @@ pub enum Target {
     Item { collection: usize, index: usize },
     /// The expander of an expandable tree row: one click toggles it.
     Expander { collection: usize, index: usize },
+    /// The box of an enabled text entry (MUI-048): `entry` is its index
+    /// among the document's text entries, body then footer, in document
+    /// order. From [`Targets::hit`], `caret` is the grapheme-cluster
+    /// boundary nearest the pointer, through the box's scroll, where a
+    /// press puts the caret; elsewhere it is the document's caret. Two
+    /// targets of the same entry are the same place whatever their caret.
+    Entry { entry: usize, caret: u32 },
 }
 
 impl Target {
     /// Whether one click acts on it: every target but a list row, a tree
-    /// or table row and a tile.
+    /// or table row, a tile and a text entry, which a press alone acts on.
     pub fn is_button(self) -> bool {
-        !matches!(self, Target::Row(_) | Target::Item { .. })
+        !matches!(
+            self,
+            Target::Row(_) | Target::Item { .. } | Target::Entry { .. }
+        )
+    }
+
+    /// Whether `self` and `other` are the same place: equal, or the same
+    /// text entry.
+    fn same(self, other: Target) -> bool {
+        match (self, other) {
+            (Target::Entry { entry: a, .. }, Target::Entry { entry: b, .. }) => a == b,
+            (a, b) => a == b,
+        }
     }
 }
 
 /// Abstract keys; decoding the keyboard and the pointer is the host's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// Not `Copy`, since an edit holds its text (MUI-048). More variants may
+/// come: match with a wildcard arm.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RasterKey {
     /// Focus the previous enabled choice or button, row or tile above, or
     /// scroll one line without one (Up).
@@ -101,26 +149,31 @@ pub enum RasterKey {
     /// list.
     NextZone,
     /// Tree: collapse the focused row, or go to its parent. Tiles: the
-    /// tile on the left.
+    /// tile on the left. Text entry: the caret one grapheme cluster left.
     Left,
     /// Tree: expand the focused row, or go to its first child. Tiles: the
-    /// tile on the right.
+    /// tile on the right. Text entry: the caret one grapheme cluster right.
     Right,
     /// Table: sort by the next column, ascending (`s`).
     SortNext,
     /// Table: reverse the sort (`S`).
     SortReverse,
-    /// Tiles: leave the current level (Backspace).
+    /// Tiles: leave the current level (Backspace). Text entry: delete the
+    /// grapheme cluster before the caret, as `Edit(TextEdit::Backspace)`.
     ZoomOut,
     LineUp,
     LineDown,
     PageUp,
     PageDown,
+    /// Scroll to the top (Home). Text entry: the caret to its start.
     Top,
+    /// Scroll to the bottom (End). Text entry: the caret to its end.
     Bottom,
     /// Act on the focus: select the selected enabled choice in the list,
     /// press the focused OK or Back, or activate the focused row or the
-    /// selected tile once a frame drew it in view.
+    /// selected tile once a frame drew it in view. In a text entry, the
+    /// screen's Enter: what OK does when the screen draws it, else what
+    /// Enter does in the list.
     Activate,
     /// The user asked to leave this screen without choosing.
     Cancel,
@@ -131,8 +184,20 @@ pub enum RasterKey {
     /// disabled choice, changes nothing.
     Point(Target),
     /// A pointer release that acts: on the focused target, as `Activate`
-    /// on it; on any other target, as `Point`.
+    /// on it; on any other target, and on a text entry, as `Point`.
     Press(Target),
+    /// An edit of the focused text entry (MUI-048); nothing when no entry
+    /// has the focus. The platform decodes it: the text a printable key
+    /// gives, an input method's committed text or a paste as `Insert`,
+    /// Backspace and Delete as theirs. An insert's line breaks become
+    /// spaces and its other control characters are removed first. What the
+    /// document refuses gives [`RasterOutcome::Continue`].
+    Edit(TextEdit),
+    /// Give the key held while edits were in flight, once the host has
+    /// answered them all ([`RasterController::release`]). Through a gate,
+    /// which never lends its controller out, send it after each new
+    /// revision of the screen is presented and before the next key.
+    ReleaseHeld,
 }
 
 /// What a key gave. More variants may come: match with a wildcard arm.
@@ -149,6 +214,12 @@ pub enum RasterOutcome {
     /// shown (MUI-027). The application checks it again and decides.
     /// Select and need are navigation, every other action an action.
     Intent(ItemIntent),
+    /// An edit of a text entry, checked against the document shown
+    /// (MUI-048). The application checks it again, applies it to its own
+    /// value and answers with exactly one new revision of the screen.
+    /// Navigation: edits compose on the host's echo of earlier ones, so
+    /// typing before the next frame is shown is not refused.
+    Entry(EntryIntent),
     Cancel,
     Interrupt,
 }
@@ -171,10 +242,41 @@ pub struct RasterPage {
 pub(crate) enum Zone {
     /// A tree, table or tiles: its index among those of the document.
     Collection(usize),
+    /// An enabled text entry: its index among the controller's entries.
+    Entry(usize),
     /// The choices: the list and the document's own buttons.
     Choices,
     Back,
     Ok,
+}
+
+/// An enabled text entry the focus can rest on (MUI-048).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EntryFocus {
+    id: String,
+    /// Its index among the document's text entries ([`Target::Entry`]).
+    index: usize,
+    /// Its caret in the document last followed.
+    caret: u32,
+}
+
+/// How far a text entry's box was scrolled, in pixels, and where its caret
+/// was, in the last frame laid out with this state (MUI-048).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EntryScroll {
+    /// The entry's widget ID.
+    pub id: String,
+    pub scroll: i32,
+    pub caret: u32,
+}
+
+/// Where a pointer press puts the caret of one text entry's box: each
+/// caret position and its x on the canvas, as the frame drew it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EntryHit {
+    /// The entry's index, as in [`Target::Entry`].
+    pub entry: usize,
+    pub carets: Vec<(u32, i32)>,
 }
 
 /// The focus of one tree, table or tiles.
@@ -246,6 +348,62 @@ pub(crate) fn collections(document: &Document) -> Vec<&Widget> {
         .collect()
 }
 
+/// The text entries of `document`, body then footer, in document order:
+/// the order of [`Target::Entry`]'s `entry` (MUI-048).
+pub(crate) fn text_entries(document: &Document) -> Vec<&Widget> {
+    document
+        .entries()
+        .into_iter()
+        .chain(document.footer_entries())
+        .map(|entry| entry.widget)
+        .filter(|widget| matches!(widget, Widget::TextEntry { .. }))
+        .collect()
+}
+
+/// The enabled text entries of `document`, body then footer, in document
+/// order.
+fn enabled_entries(document: &Document) -> Vec<EntryFocus> {
+    text_entries(document)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, widget)| match widget {
+            Widget::TextEntry {
+                id,
+                caret,
+                enabled: true,
+                ..
+            } => Some(EntryFocus {
+                id: id.clone(),
+                index,
+                caret: *caret,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Committed text as an insert takes it (MUI-048): each line break, CR LF
+/// included, becomes a space, and every other control or bidirectional
+/// control character is removed.
+fn insertable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push(' ');
+            }
+            '\n' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}' => out.push(' '),
+            c if c.is_control() || manyui_core::is_bidi_control(c) => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// The ID of item `index` of a tree, table or tiles, and for a tree row
 /// whether it is expandable.
 fn item_at(widget: &Widget, index: usize) -> Option<(&str, bool)> {
@@ -283,6 +441,18 @@ pub struct RasterController {
     page_rows: u64,
     /// Focus moved since the last draw: the next draw scrolls it into view.
     reveal: bool,
+    /// The enabled text entries, body then footer, in document order.
+    entries: Vec<EntryFocus>,
+    /// Each text entry's scroll as the last frame laid out with this state
+    /// drew it, by ID (MUI-048). Kept here, so that the scroll of the
+    /// frame on screen is the gate's, and a new screen starts without one.
+    scrolls: Vec<EntryScroll>,
+    /// Entry intents given on a document with a revision whose answer has
+    /// not been seen: the host answers each edit with exactly one new
+    /// revision of the screen, and each new revision seen counts one off.
+    edits_in_flight: u32,
+    /// The one key held while edits are in flight.
+    held: Option<RasterKey>,
 }
 
 fn first_enabled(screen: &Screen) -> Option<usize> {
@@ -301,14 +471,26 @@ impl RasterController {
     /// selected choice by ID when it is still enabled, else the first
     /// enabled one; keep the focus on OK or Back while the screen has it.
     /// Rows and tiles follow a new revision as the core says (MUI-027),
-    /// and are not activated until a frame draws them.
+    /// and are not activated until a frame draws them. A focused text
+    /// entry keeps the focus by ID while it is enabled; a new revision is
+    /// the host's answer to one edit in flight (MUI-048).
     pub(crate) fn follow(&mut self, document: &Document) {
         (self.ok, self.back) = chrome(document);
+        let entries = enabled_entries(document);
+        if let Zone::Entry(at) = self.zone {
+            let id = self.entries.get(at).map(|entry| entry.id.as_str());
+            self.zone = entries
+                .iter()
+                .position(|entry| Some(entry.id.as_str()) == id)
+                .map_or(Zone::Choices, Zone::Entry);
+        }
+        self.entries = entries;
         if !self.has(self.zone) {
             self.zone = Zone::Choices;
         }
         if document.revision() != self.revision {
             self.revision = document.revision();
+            self.edits_in_flight = self.edits_in_flight.saturating_sub(1);
             let before = self.focused_item_owned();
             for collection in &mut self.collections {
                 collection.rebase(document);
@@ -358,6 +540,7 @@ impl RasterController {
     fn has(&self, zone: Zone) -> bool {
         match zone {
             Zone::Collection(c) => c < self.collections.len(),
+            Zone::Entry(at) => at < self.entries.len(),
             Zone::Choices => true,
             Zone::Back => self.back,
             Zone::Ok => self.ok,
@@ -376,6 +559,65 @@ impl RasterController {
         self.reveal
     }
 
+    /// The widget ID of the focused text entry (MUI-048).
+    pub fn focused_entry(&self) -> Option<&str> {
+        match self.zone {
+            Zone::Entry(at) => self.entries.get(at).map(|entry| entry.id.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The key held while edits are in flight, if any (MUI-048).
+    pub fn held_key(&self) -> Option<&RasterKey> {
+        self.held.as_ref()
+    }
+
+    /// Each text entry's scroll in the last frame laid out with this state.
+    pub(crate) fn entry_scrolls(&self) -> &[EntryScroll] {
+        &self.scrolls
+    }
+
+    /// Record each text entry's scroll as a frame laid it out.
+    pub(crate) fn set_entry_scrolls(&mut self, scrolls: Vec<EntryScroll>) {
+        self.scrolls = scrolls;
+    }
+
+    /// The key held while edits were in flight (see [`Controller::handle`]
+    /// for this controller), applied to `document` once it is the host's
+    /// answer to every edit: [`RasterOutcome::Continue`] when no key is
+    /// held, or while an edit is still in flight, when the key stays held.
+    /// Call it with each new document of the screen, after drawing it and
+    /// before the next key: a held key not released before the next key is
+    /// dropped. A new screen needs a new controller, so a held key never
+    /// crosses screens. Through a gate, send [`RasterKey::ReleaseHeld`].
+    pub fn release(&mut self, document: &Document) -> Result<RasterOutcome, StaleScreen> {
+        if document.screen_id() != self.screen.id {
+            return Err(StaleScreen);
+        }
+        self.follow(document);
+        if self.edits_in_flight > 0 {
+            return Ok(RasterOutcome::Continue);
+        }
+        match self.held.take() {
+            Some(key) => self.handle(document, key),
+            None => Ok(RasterOutcome::Continue),
+        }
+    }
+
+    /// Whether `key` is held while edits are in flight: one that would
+    /// act on a value the person has not seen. Edits, focus moves and
+    /// scrolling are not, nor Cancel and Interrupt.
+    fn holds(&self, key: &RasterKey) -> bool {
+        match key {
+            RasterKey::Activate => true,
+            RasterKey::ZoomOut => !matches!(self.zone, Zone::Entry(_)),
+            RasterKey::Press(target) => {
+                !matches!(target, Target::Entry { .. }) && self.is_focused(*target)
+            }
+            _ => false,
+        }
+    }
+
     /// The focused row or selected tile of each tree, table or tiles, in
     /// document order, drawn as such even when another zone has the focus.
     pub(crate) fn collection_items(&self) -> Vec<Option<&str>> {
@@ -383,13 +625,18 @@ impl RasterController {
     }
 
     /// The focused target, as drawn: the selected choice in the list zone,
-    /// the focused row or selected tile of a tree, table or tiles, else OK
-    /// or Back. A row and a button of the same choice are the same focus.
+    /// the focused row or selected tile of a tree, table or tiles, a text
+    /// entry with the caret of the document last followed, else OK or
+    /// Back. A row and a button of the same choice are the same focus.
     pub fn focus(&self) -> Option<Target> {
         match self.zone {
             Zone::Collection(collection) => self
                 .item_index
                 .map(|index| Target::Item { collection, index }),
+            Zone::Entry(at) => self.entries.get(at).map(|entry| Target::Entry {
+                entry: entry.index,
+                caret: entry.caret,
+            }),
             Zone::Choices => self.selected.map(Target::Row),
             Zone::Back => Some(Target::Back),
             Zone::Ok => Some(Target::Ok),
@@ -445,10 +692,12 @@ impl RasterController {
         self.reveal = true;
     }
 
-    /// The zones in order: each tree, table or tiles, the list, Back, OK.
+    /// The zones in order: each tree, table or tiles, each enabled text
+    /// entry, the list, Back, OK.
     fn zones(&self) -> Vec<Zone> {
         (0..self.collections.len())
             .map(Zone::Collection)
+            .chain((0..self.entries.len()).map(Zone::Entry))
             .chain([Zone::Choices, Zone::Back, Zone::Ok])
             .collect()
     }
@@ -481,7 +730,7 @@ impl RasterController {
 
     /// Whether Tab moves between zones rather than along the list.
     fn has_zones(&self) -> bool {
-        self.ok || self.back || !self.collections.is_empty()
+        self.ok || self.back || !self.collections.is_empty() || !self.entries.is_empty()
     }
 
     /// Act on the focus, as Enter or a click on it.
@@ -503,7 +752,9 @@ impl RasterController {
                     None => RasterOutcome::Continue,
                 }
             }
-            Zone::Choices | Zone::Ok => {
+            // In a text entry, the screen's Enter: as OK when the screen
+            // draws it, else as Enter in the list.
+            Zone::Choices | Zone::Ok | Zone::Entry(_) => {
                 if let Some(choice) = self
                     .selected
                     .and_then(|index| self.screen.choices.get(index))
@@ -514,7 +765,9 @@ impl RasterController {
                         choice_id: choice.id.clone(),
                     });
                 }
-                if self.zone == Zone::Ok && self.screen.choices.is_empty() {
+                let as_ok =
+                    self.zone == Zone::Ok || (self.ok && matches!(self.zone, Zone::Entry(_)));
+                if as_ok && self.screen.choices.is_empty() {
                     RasterOutcome::Confirm
                 } else {
                     RasterOutcome::Continue
@@ -542,6 +795,16 @@ impl RasterController {
             Target::Ok if self.ok => self.zone = Zone::Ok,
             Target::Back if self.back => self.zone = Zone::Back,
             Target::Ok | Target::Back => return None,
+            Target::Entry { entry, caret } => {
+                let at = self.entries.iter().position(|focus| focus.index == entry)?;
+                self.zone = Zone::Entry(at);
+                self.reveal = true;
+                if caret == self.entries[at].caret {
+                    return Some(RasterOutcome::Continue);
+                }
+                let edit = TextEdit::Caret(CaretMove::To(caret));
+                return Some(self.entry_intent(document, at, edit));
+            }
             Target::Item { collection, index } | Target::Expander { collection, index } => {
                 let widget = *collections(document).get(collection)?;
                 let (item, expandable) = item_at(widget, index)?;
@@ -571,6 +834,7 @@ impl RasterController {
                     index: i,
                 }),
             ) => collection == c && index == i,
+            (Target::Entry { entry: a, .. }, Some(Target::Entry { entry: b, .. })) => a == b,
             (a, b) => Some(a) == b,
         }
     }
@@ -593,7 +857,7 @@ impl RasterController {
     }
 
     /// A key in a tree or table.
-    fn list_key(&mut self, document: &Document, c: usize, key: RasterKey) -> RasterOutcome {
+    fn list_key(&mut self, document: &Document, c: usize, key: &RasterKey) -> RasterOutcome {
         let list_key = match key {
             RasterKey::Previous => ListKey::Up,
             RasterKey::Next => ListKey::Down,
@@ -619,7 +883,12 @@ impl RasterController {
     }
 
     /// A key on tiles; `None` for the keys that scroll.
-    fn tile_key(&mut self, document: &Document, c: usize, key: RasterKey) -> Option<RasterOutcome> {
+    fn tile_key(
+        &mut self,
+        document: &Document,
+        c: usize,
+        key: &RasterKey,
+    ) -> Option<RasterOutcome> {
         let tile_key = match key {
             RasterKey::Previous => TileKey::Up,
             RasterKey::Next => TileKey::Down,
@@ -637,7 +906,7 @@ impl RasterController {
         Some(intent.map_or(RasterOutcome::Continue, RasterOutcome::Intent))
     }
 
-    fn scroll_key(&mut self, key: RasterKey) {
+    fn scroll_key(&mut self, key: &RasterKey) {
         match key {
             RasterKey::Previous | RasterKey::PreviousZone | RasterKey::LineUp => {
                 self.scroll(|offset, page| offset.saturating_sub(page.line.max(1)));
@@ -657,6 +926,51 @@ impl RasterController {
         }
     }
 
+    /// An entry intent for the enabled text entry `at`, made on `document`:
+    /// [`RasterOutcome::Entry`] when the document accepts it, else nothing.
+    fn entry_intent(&self, document: &Document, at: usize, edit: TextEdit) -> RasterOutcome {
+        let Some(entry) = self.entries.get(at) else {
+            return RasterOutcome::Continue;
+        };
+        let intent = EntryIntent {
+            screen_id: document.screen_id().to_owned(),
+            revision: document.revision(),
+            widget: entry.id.clone(),
+            edit,
+        };
+        match document.check_entry_intent(&intent) {
+            Ok(()) => RasterOutcome::Entry(intent),
+            Err(_) => RasterOutcome::Continue,
+        }
+    }
+
+    /// A key while the text entry `at` has the focus (MUI-048): edits and
+    /// caret moves give an entry intent when the document accepts it, the
+    /// page keys scroll, and Up, Down and sorting do nothing.
+    fn entry_key(&mut self, document: &Document, at: usize, key: &RasterKey) -> RasterOutcome {
+        let edit = match key {
+            RasterKey::Edit(TextEdit::Insert(text)) => {
+                let text = insertable(text);
+                if text.is_empty() {
+                    return RasterOutcome::Continue;
+                }
+                TextEdit::Insert(text)
+            }
+            RasterKey::Edit(edit) => edit.clone(),
+            RasterKey::Left => TextEdit::Caret(CaretMove::Left),
+            RasterKey::Right => TextEdit::Caret(CaretMove::Right),
+            RasterKey::Top => TextEdit::Caret(CaretMove::Home),
+            RasterKey::Bottom => TextEdit::Caret(CaretMove::End),
+            RasterKey::ZoomOut => TextEdit::Backspace,
+            RasterKey::PageUp | RasterKey::PageDown => {
+                self.scroll_key(key);
+                return RasterOutcome::Continue;
+            }
+            _ => return RasterOutcome::Continue,
+        };
+        self.entry_intent(document, at, edit)
+    }
+
     fn handle_key(&mut self, document: &Document, key: RasterKey) -> RasterOutcome {
         let has_focus = self.selected.is_some();
         match key {
@@ -669,7 +983,7 @@ impl RasterController {
                     .unwrap_or(RasterOutcome::Continue);
             }
             RasterKey::Press(target) => {
-                if !self.is_focused(target) {
+                if !self.is_focused(target) || matches!(target, Target::Entry { .. }) {
                     return self
                         .point(document, target)
                         .unwrap_or(RasterOutcome::Continue);
@@ -686,22 +1000,25 @@ impl RasterController {
                 return RasterOutcome::Continue;
             }
             RasterKey::LineUp | RasterKey::LineDown => {
-                self.scroll_key(key);
+                self.scroll_key(&key);
                 return RasterOutcome::Continue;
             }
             _ => {}
         }
+        if let Zone::Entry(at) = self.zone {
+            return self.entry_key(document, at, &key);
+        }
         if let Zone::Collection(c) = self.zone {
             if matches!(self.collections.get(c), Some(Collection::Tiles(_))) {
-                if let Some(outcome) = self.tile_key(document, c, key) {
+                if let Some(outcome) = self.tile_key(document, c, &key) {
                     return outcome;
                 }
-                self.scroll_key(key);
+                self.scroll_key(&key);
                 return RasterOutcome::Continue;
             }
-            return self.list_key(document, c, key);
+            return self.list_key(document, c, &key);
         }
-        match key {
+        match &key {
             // Between the buttons, Up and Down move along them; the list
             // is reached with Shift+Tab.
             RasterKey::Previous if self.zone != Zone::Choices => {
@@ -716,12 +1033,13 @@ impl RasterController {
             }
             RasterKey::Previous | RasterKey::PreviousZone if has_focus => self.step(false),
             RasterKey::Next | RasterKey::NextZone if has_focus => self.step(true),
-            // Tree, table and tiles keys do nothing on choices.
+            // Tree, table, tiles and entry keys do nothing on choices.
             RasterKey::Left
             | RasterKey::Right
             | RasterKey::SortNext
             | RasterKey::SortReverse
-            | RasterKey::ZoomOut => {}
+            | RasterKey::ZoomOut
+            | RasterKey::Edit(_) => {}
             other => self.scroll_key(other),
         }
         RasterOutcome::Continue
@@ -746,12 +1064,15 @@ impl Controller for RasterController {
                 _ => ListFocus::new(document, widget.id()).map(Collection::List),
             })
             .collect();
+        let entries = enabled_entries(document);
         // Focus starts in the first tree, table or tiles, the screen's
-        // content, as in the text console.
-        let zone = if collections.is_empty() {
-            Zone::Choices
-        } else {
+        // content, else in the first text entry, as in the text console.
+        let zone = if !collections.is_empty() {
             Zone::Collection(0)
+        } else if !entries.is_empty() {
+            Zone::Entry(0)
+        } else {
+            Zone::Choices
         };
         let mut controller = Self {
             screen,
@@ -767,11 +1088,28 @@ impl Controller for RasterController {
             page: None,
             page_rows: 1,
             reveal: true,
+            entries,
+            scrolls: Vec::new(),
+            edits_in_flight: 0,
+            held: None,
         };
         controller.sync_index(document);
         controller
     }
 
+    /// Apply one key to the document on screen.
+    ///
+    /// Holding (MUI-048), as in the text console: each
+    /// [`RasterOutcome::Entry`] on a document with a revision is an edit in
+    /// flight until the host's answer, a new revision of the screen, is
+    /// seen. While edits are in flight, Activate, `ZoomOut` outside an
+    /// entry and a press that would act are held: they give
+    /// [`RasterOutcome::Continue`], and only the latest is kept, until
+    /// [`RasterController::release`] gives it. An edit typed while a key is
+    /// held drops it, in key order: the person goes on typing and presses
+    /// Enter again on the value they see. Edits, focus moves, scrolling,
+    /// Cancel and Interrupt are never held. Without revisions there is no
+    /// answer to wait for, so nothing is held.
     fn handle(
         &mut self,
         document: &Document,
@@ -780,9 +1118,24 @@ impl Controller for RasterController {
         if document.screen_id() != self.screen.id {
             return Err(StaleScreen);
         }
+        if matches!(key, RasterKey::ReleaseHeld) {
+            return self.release(document);
+        }
         self.follow(document);
+        if self.edits_in_flight == 0 {
+            // Held, then not released before this key: the person has gone
+            // on, so it is dropped rather than acted on late.
+            self.held = None;
+        } else if self.holds(&key) {
+            self.held = Some(key);
+            return Ok(RasterOutcome::Continue);
+        }
         let outcome = self.handle_key(document, key);
         self.sync_index(document);
+        if matches!(outcome, RasterOutcome::Entry(_)) && document.revision().is_some() {
+            self.edits_in_flight = self.edits_in_flight.saturating_add(1);
+            self.held = None;
+        }
         Ok(outcome)
     }
 
@@ -790,6 +1143,10 @@ impl Controller for RasterController {
         match outcome {
             RasterOutcome::Cancel | RasterOutcome::Interrupt => KeyKind::Exit,
             RasterOutcome::Continue => KeyKind::Navigation,
+            // An edit is relative and composes on the host's echo of the
+            // earlier ones (MUI-048): typing fast before the next frame is
+            // shown must not be refused as an unseen focus.
+            RasterOutcome::Entry(_) => KeyKind::Navigation,
             RasterOutcome::Intent(intent) => match intent.action {
                 ItemAction::Select(_) | ItemAction::Need { .. } => KeyKind::Navigation,
                 _ => KeyKind::Action,
@@ -857,8 +1214,8 @@ pub const WHEEL_LINES: u32 = 3;
 /// A press on a target gives [`RasterKey::Point`]. A release on the target
 /// pressed gives [`RasterKey::Press`] when it is a button or an expander
 /// ([`Target::is_button`]), or a list row, a tree or table row or a tile
-/// pressed for the second time within [`DOUBLE_CLICK_MS`]; anything else
-/// gives nothing. The host sends the key to the gate: a `Press` refused
+/// pressed for the second time within [`DOUBLE_CLICK_MS`]; anything else,
+/// a text entry included, gives nothing. The host sends the key to the gate: a `Press` refused
 /// because the frame focusing the target is not on screen yet acts on
 /// nothing, so the person clicks again. Hit-test against the targets of
 /// the frame on screen. Times are a monotonic clock in milliseconds.
@@ -892,6 +1249,11 @@ impl Clicks {
             self.last = None;
             return None;
         };
+        // A press in a text entry already placed the caret.
+        if matches!(target, Target::Entry { .. }) {
+            self.last = None;
+            return None;
+        }
         if target.is_button() {
             self.last = None;
             return Some(RasterKey::Press(target));
@@ -922,7 +1284,7 @@ pub fn wheel_keys(steps: i32) -> impl Iterator<Item = RasterKey> {
         RasterKey::LineDown
     };
     let count = steps.unsigned_abs().saturating_mul(WHEEL_LINES).min(300);
-    (0..count).map(move |_| key)
+    (0..count).map(move |_| key.clone())
 }
 
 /// One target of a drawn frame.
@@ -937,10 +1299,10 @@ pub(crate) struct TargetEntry {
 }
 
 /// The pointer targets of one drawn frame, in canvas pixels: list rows,
-/// tree and table rows, tree expanders and tiles as far as they are
-/// visible in the content area, and buttons. Keep them with the frame's
-/// token and hit-test against those of the frame on screen, never of one
-/// being drawn.
+/// tree and table rows, tree expanders, tiles and text entries' boxes as
+/// far as they are visible in the content area, and buttons. Keep them
+/// with the frame's token and hit-test against those of the frame on
+/// screen, never of one being drawn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Targets {
     screen: String,
@@ -948,6 +1310,8 @@ pub struct Targets {
     entries: Vec<TargetEntry>,
     drawings: Vec<DrawingArea>,
     fallbacks: Vec<(String, manyui_core::InstrumentKind)>,
+    /// Where a press puts the caret in each text entry's box.
+    carets: Vec<EntryHit>,
 }
 
 impl Targets {
@@ -958,7 +1322,23 @@ impl Targets {
             entries,
             drawings: Vec::new(),
             fallbacks: Vec::new(),
+            carets: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_carets(mut self, carets: Vec<EntryHit>) -> Self {
+        self.carets = carets;
+        self
+    }
+
+    /// The caret position of text entry `entry` nearest canvas column `x`,
+    /// as this frame drew its box.
+    fn caret_at(&self, entry: usize, x: u32) -> Option<u32> {
+        let hit = self.carets.iter().find(|hit| hit.entry == entry)?;
+        hit.carets
+            .iter()
+            .min_by_key(|(_, at)| (i64::from(*at) - i64::from(x)).abs())
+            .map(|(caret, _)| *caret)
     }
 
     pub(crate) fn with_fallbacks(
@@ -1001,22 +1381,32 @@ impl Targets {
 
     /// The target at pixel (`x`, `y`), if any: the last drawn there, so a
     /// tile rather than the frame holding it, an expander rather than its
-    /// row.
+    /// row. In a text entry's box, the caret position nearest `x`, through
+    /// the box's scroll.
     pub fn hit(&self, x: u32, y: u32) -> Option<Target> {
         let inside =
             |r: &PixelRect| x >= r.x && x - r.x < r.width && y >= r.y && y - r.y < r.height;
-        self.entries
+        let target = self
+            .entries
             .iter()
             .rev()
             .find(|entry| inside(&entry.rect))
-            .map(|entry| entry.target)
+            .map(|entry| entry.target)?;
+        Some(match target {
+            Target::Entry { entry, caret } => Target::Entry {
+                entry,
+                caret: self.caret_at(entry, x).unwrap_or(caret),
+            },
+            other => other,
+        })
     }
 
-    /// Where `target` is drawn, if it is.
+    /// Where `target` is drawn, if it is; a text entry's box whatever the
+    /// caret named.
     pub fn rect(&self, target: Target) -> Option<PixelRect> {
         self.entries
             .iter()
-            .find(|entry| entry.target == target)
+            .find(|entry| entry.target.same(target))
             .map(|entry| entry.rect)
     }
 
@@ -1048,14 +1438,15 @@ impl Targets {
     /// widget and item IDs are percent-encoded: every byte outside
     /// `A-Z a-z 0-9 - _ ~`, including `.` and `/`, so that the reserved
     /// `manyui.ok` and `manyui.back` never collide with a choice. A row or
-    /// tile is written `<widget>/<item>`, an expander `<widget>/<item>/+`.
-    /// No label is written.
+    /// tile is written `<widget>/<item>`, an expander `<widget>/<item>/+`,
+    /// a text entry's box by its widget ID. No label and no value is
+    /// written.
     pub fn log_line(&self) -> String {
         let mut line = format!("manyui-targets screen={}", encode(&self.screen));
         for entry in &self.entries {
             let id = match entry.target {
                 Target::Ok | Target::Back => entry.id.clone(),
-                Target::Row(_) | Target::Button(_) => encode(&entry.id),
+                Target::Row(_) | Target::Button(_) | Target::Entry { .. } => encode(&entry.id),
                 Target::Item { .. } => format!("{}/{}", encode(&entry.widget), encode(&entry.id)),
                 Target::Expander { .. } => {
                     format!("{}/{}/+", encode(&entry.widget), encode(&entry.id))

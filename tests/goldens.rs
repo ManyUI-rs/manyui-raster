@@ -3,7 +3,8 @@
 //! 1024 × 768 and 1920 × 1080 in light, and two screens with a narrow
 //! no-break space before the colon (MUI-049), and a tree, a table and
 //! tiles at 800 × 600 in light and dark (MUI-053), and a table whose
-//! missing glyphs are replaced, opted in, in light. Pixels are compared
+//! missing glyphs are replaced, opted in, in light, and a form of text
+//! entries at 1024 × 768 in light and dark (MUI-048). Pixels are compared
 //! exactly.
 //!
 //! The schemes are the built-in light and dark ones: they are not any
@@ -910,6 +911,71 @@ fn instruments_match_their_golden_images() {
             } else if read_png(&path) != Some((w, h, rgb)) {
                 failures.push(path.display().to_string());
             }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "differs from its golden: {failures:#?}"
+    );
+}
+
+/// A form (MUI-048): two text entries in the body, the first focused with
+/// its caret in the middle, the second with an error; a footer entry whose
+/// value is longer than its box, scrolled to show its caret at the end;
+/// OK and Back.
+fn text_entry_screen() -> Document {
+    let entry = |id: &str, label: &str, value: &str, caret: u32| Widget::TextEntry {
+        id: id.into(),
+        label: label.into(),
+        value: value.into(),
+        caret,
+        max_length: 200,
+        enabled: true,
+        error: None,
+    };
+    let mut host = entry("host", "Nom de la machine", "kmsconsole_01", 11);
+    if let Widget::TextEntry { error, .. } = &mut host {
+        *error = Some("Lettres, chiffres et traits d’union seulement.".into());
+    }
+    let comment = "Serveur de calcul du laboratoire, salle 214, baie 3, alimenté par \
+                   l’onduleur B ; à redémarrer après chaque mise à jour du noyau.";
+    let end = comment.chars().count() as u32;
+    document(
+        "text-entry",
+        "Identité de la machine",
+        vec![
+            text("l0", "Nommez cette machine et son administrateur."),
+            entry("user", "Administrateur", "the owner", 4),
+            host,
+        ],
+        vec![
+            entry("comment", "Commentaire", comment, end),
+            hints("Tab : changer  Entrée : valider  Échap : retour"),
+        ],
+    )
+    .with_ok()
+    .with_back()
+}
+
+#[test]
+fn a_form_with_text_entries_matches_its_golden_images() {
+    let update = std::env::var_os("MANYUI_RASTER_UPDATE_GOLDENS").is_some();
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    let mut failures = Vec::new();
+    for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
+        let (width, height) = (1024, 768);
+        let mut renderer =
+            GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, width, height, None)
+                .unwrap();
+        let mut gate = ControllerGate::new(text_entry_screen()).unwrap();
+        let token = renderer.draw(&mut gate, &FRENCH_NNBSP).unwrap();
+        gate.presented(token).unwrap();
+        let (w, h, rgb) = png_bytes(&renderer);
+        let path = directory.join(format!("text-entry-{scheme}-{width}x{height}.png"));
+        if update {
+            write_png(&path, w, h, &rgb);
+        } else if read_png(&path) != Some((w, h, rgb)) {
+            failures.push(path.display().to_string());
         }
     }
     assert!(

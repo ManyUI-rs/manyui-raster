@@ -14,7 +14,9 @@
 //! a document with a slot is refused before anything is laid out. A
 //! masked field is a [`Role::MaskedField`] named by its label, whose value
 //! says it is masked and how many characters were typed: never its
-//! content, which the renderer never has.
+//! content, which the renderer never has. A text entry (MUI-048) is a
+//! [`Role::TextInput`] named by its label, whose value is the public value
+//! and whose description is the host's error, with its caret.
 //!
 //! # What it holds
 //!
@@ -39,7 +41,7 @@ use manyui_core::{
     Widget,
 };
 
-use crate::controller::{collections, Target};
+use crate::controller::{collections, text_entries, Target};
 use crate::layout::{Plan, PlanBox, PlanTarget};
 use crate::RasterPage;
 
@@ -89,6 +91,11 @@ pub enum Role {
     /// the value as drawn, described by the host's text equivalent. It
     /// has no action.
     Instrument,
+    /// A text entry (MUI-048): named by its label, its value the host's
+    /// public value, described by the host's error when there is one, with
+    /// its caret ([`AccessNode::caret`]). It takes the focus and a press
+    /// ([`crate::Target::Entry`]) while it is enabled.
+    TextInput,
 }
 
 /// A rectangle on the canvas, in pixels. It may lie outside the canvas, or
@@ -128,7 +135,8 @@ pub struct AccessNode {
     /// Its value: a field's value, a progress amount, a masked field's
     /// count.
     pub value: Option<String>,
-    /// More about it: a column's sort, a tile's detail.
+    /// More about it: a column's sort, a tile's detail, a text entry's
+    /// error.
     pub description: Option<String>,
     /// Where it is drawn; `None` for a node without a place of its own.
     pub bounds: Option<AccessRect>,
@@ -140,7 +148,7 @@ pub struct AccessNode {
     pub selected: Option<bool>,
     /// An expandable tree row: whether it is expanded.
     pub expanded: Option<bool>,
-    /// A choice that cannot be chosen.
+    /// A choice that cannot be chosen, a text entry that cannot be edited.
     pub disabled: bool,
     /// A check: passed (`Some(true)`) or failed (`Some(false)`).
     pub checked: Option<bool>,
@@ -156,6 +164,9 @@ pub struct AccessNode {
     pub column: Option<usize>,
     /// A progress amount: done and total.
     pub numeric: Option<(u64, Option<u64>)>,
+    /// A text entry's caret, in Unicode scalar values of its value, on a
+    /// grapheme-cluster boundary (MUI-048).
+    pub caret: Option<u32>,
     /// The pointer target that acts on it, as keys and clicks do.
     pub target: Option<Target>,
     pub actions: Actions,
@@ -184,6 +195,7 @@ impl AccessNode {
             columns: None,
             column: None,
             numeric: None,
+            caret: None,
             target: None,
             actions: Actions {
                 focus: false,
@@ -270,6 +282,10 @@ pub(crate) fn build(frame: &Frame<'_>) -> AccessTree {
             .iter()
             .map(|widget| widget.id().to_owned())
             .collect(),
+        entries: text_entries(frame.document)
+            .iter()
+            .map(|widget| widget.id().to_owned())
+            .collect(),
     };
     let document = frame.document;
     let mut window = AccessNode::new("window".into(), Role::Window, document.title().into());
@@ -325,6 +341,8 @@ struct TreeBuilder<'f, 'a> {
     choices: Vec<String>,
     /// Tree, table and tiles IDs in document order.
     collections: Vec<String>,
+    /// Text entry IDs, body then footer, in document order.
+    entries: Vec<String>,
 }
 
 impl TreeBuilder<'_, '_> {
@@ -569,6 +587,36 @@ impl TreeBuilder<'_, '_> {
                     .collect();
                 self.nodes[group].children = kids;
                 group
+            }
+            Widget::TextEntry {
+                label,
+                value,
+                caret,
+                enabled,
+                error,
+                ..
+            } => {
+                let index = self.entries.iter().position(|entry| entry == id);
+                let target = index.filter(|_| *enabled).map(|entry| Target::Entry {
+                    entry,
+                    caret: *caret,
+                });
+                // The box when it is a target, else the whole widget.
+                let placed = target
+                    .and_then(|target| self.target_rect(target))
+                    .or_else(|| self.placed(id));
+                let mut node =
+                    AccessNode::new(format!("widget:{id}"), Role::TextInput, label.clone());
+                node.value = Some(value.clone());
+                node.description = error.clone();
+                node.disabled = !enabled;
+                node.caret = Some(*caret);
+                if target.is_some() {
+                    node.target = target;
+                    node.actions.focus = true;
+                    node.actions.click = true;
+                }
+                self.push(node, placed)
             }
             Widget::Tree { .. } | Widget::Table { .. } => self.list(widget),
             Widget::Tiles { .. } => self.tiles(widget),
@@ -866,6 +914,7 @@ impl TreeBuilder<'_, '_> {
             .position(|node| match (node.target, focus) {
                 // A choice is one focus, drawn as a row or a button.
                 (Some(Target::Row(a) | Target::Button(a)), Target::Row(b)) => a == b,
+                (Some(Target::Entry { entry: a, .. }), Target::Entry { entry: b, .. }) => a == b,
                 (Some(target), focus) => target == focus,
                 (None, _) => false,
             })
