@@ -133,3 +133,48 @@ fn a_stack_light_with_an_unnamed_tier_falls_back() {
     drawn(&mut renderer, screen(widget));
     assert!(renderer.targets().instrument_fallbacks().is_empty());
 }
+
+#[test]
+fn the_texts_are_public_and_match_the_drawing() {
+    let text = |text: &str| TraitValue::Text(text.into());
+    let number = TraitValue::Number;
+    let gauge = vec![
+        ("value".to_owned(), number(4.2)),
+        ("step".to_owned(), number(0.1)),
+        ("unit".to_owned(), text("bar")),
+    ];
+    assert_eq!(
+        instrument_value_text(InstrumentKind::Gauge, &gauge, None).as_deref(),
+        Some("4.2 bar")
+    );
+    assert_eq!(
+        instrument_value_text(InstrumentKind::Gauge, &gauge, Some("Fault")).as_deref(),
+        Some("Fault")
+    );
+    assert_eq!(instrument_value_text(InstrumentKind::Led, &[], None), None);
+    let bars = vec![
+        (
+            "value".to_owned(),
+            TraitValue::Array(vec![number(40.0), number(75.0)]),
+        ),
+        ("bars".to_owned(), TraitValue::Array(vec![text("A")])),
+        ("unit".to_owned(), text("%")),
+    ];
+    assert_eq!(
+        bargraph_texts(&bars, &Labels::english()),
+        vec!["A: 40 %".to_owned(), "75 %".to_owned()]
+    );
+    let kpi = |value: f64| {
+        vec![
+            ("value".to_owned(), number(value)),
+            ("target".to_owned(), number(90.0)),
+        ]
+    };
+    assert_eq!(kpi_difference_text(&kpi(92.0)).as_deref(), Some("+2"));
+    assert_eq!(
+        kpi_difference_text(&kpi(88.5)).as_deref(),
+        Some("\u{2212}1.5")
+    );
+    assert_eq!(kpi_difference_text(&kpi(90.0)).as_deref(), Some("0"));
+    assert_eq!(kpi_difference_text(&[]), None);
+}
