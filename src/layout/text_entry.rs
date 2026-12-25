@@ -10,7 +10,7 @@ use manyui_core::{text_entry_text, Widget};
 use super::{text_error, Builder, Op, PlanTarget};
 use crate::controller::{EntryHit, EntryScroll, Target};
 use crate::font::Weight;
-use crate::style::TEXT_CONTRAST;
+use crate::style::{MARK_CONTRAST, TEXT_CONTRAST};
 use crate::DrawError;
 
 /// The narrowest column a box is drawn in, in body ems.
@@ -91,7 +91,8 @@ impl Builder<'_, '_> {
             let lines = self.lines(Weight::Regular, m.body, &text, self.w)?;
             self.y += self.emit(lines, self.x, self.y, Weight::Regular, m.body, colour);
         } else {
-            self.entry_box(id, (label.as_str(), value.as_str(), *caret), *enabled)?;
+            let state = (*enabled, error.is_some());
+            self.entry_box(id, (label.as_str(), value.as_str(), *caret), state)?;
         }
         if let Some(error) = error {
             self.entry_error(error)?;
@@ -101,12 +102,14 @@ impl Builder<'_, '_> {
     }
 
     /// The label, then the box holding the value, scrolled; the caret and
-    /// the focus ring while the entry has the focus.
+    /// the focus ring while the entry has the focus. A box in error has a
+    /// thicker border, in the error colour where it stands out as a mark,
+    /// so that sighted people find the field the message is about.
     fn entry_box(
         &mut self,
         id: &str,
         (label, value, caret): (&str, &str, u32),
-        enabled: bool,
+        (enabled, invalid): (bool, bool),
     ) -> Result<(), DrawError> {
         let (m, s) = (self.m, self.s);
         let colour = if enabled { s.text } else { s.muted };
@@ -119,7 +122,13 @@ impl Builder<'_, '_> {
             .map_err(text_error)?;
         let line = m.body_line.height;
         let h = line + m.unit;
-        let (x, y, w, b) = (self.x, self.y, self.w, m.border);
+        let (x, y, w) = (self.x, self.y, self.w);
+        let b = if invalid { 2 * m.border } else { m.border };
+        let edge = if invalid && s.error.contrast(s.background) >= MARK_CONTRAST {
+            s.error
+        } else {
+            s.muted
+        };
         let focused = enabled && self.entry_focus.as_deref() == Some(id);
         if focused {
             // The focus never rests on the caret alone.
@@ -134,7 +143,7 @@ impl Builder<'_, '_> {
             w,
             h,
             radius: m.radius,
-            colour: s.muted,
+            colour: edge,
         });
         self.ops.push(Op::RoundRect {
             x: x + b,
@@ -174,9 +183,11 @@ impl Builder<'_, '_> {
             .iter()
             .map(|(at, pen)| (*at, text_x + pen.round() as i32))
             .collect();
+        // Clipped at the padded content, so that a scrolled value keeps the
+        // same padding on both sides.
         self.ops.push(Op::ClipX {
-            x0: x + b,
-            x1: x + w - b,
+            x0: x + m.unit,
+            x1: x + w - m.unit,
             op: Box::new(Op::Text {
                 x: text_x,
                 baseline: y + (h - line) / 2 + m.body_line.ascent,
@@ -191,7 +202,11 @@ impl Builder<'_, '_> {
             // the box's fill; it does not blink.
             let caret_w = m.ring;
             let caret_h = line * 4 / 5;
-            let left = (text_x + caret_x).min(x + w - b - caret_w).max(x + b);
+            // Centred on the cluster boundary, so that it touches neither
+            // glyph beside it.
+            let left = (text_x + caret_x - caret_w / 2)
+                .min(x + w - b - caret_w)
+                .max(x + b);
             self.ops.push(Op::Rect {
                 x: left,
                 y: y + (h - caret_h) / 2,
@@ -200,10 +215,7 @@ impl Builder<'_, '_> {
                 colour: s.text,
             });
         }
-        let index = self
-            .entry_ids
-            .iter()
-            .position(|known| known.as_str() == id);
+        let index = self.entry_ids.iter().position(|known| known.as_str() == id);
         if let Some(entry) = index.filter(|_| enabled) {
             self.targets.push(PlanTarget {
                 target: Target::Entry { entry, caret },
@@ -336,6 +348,23 @@ mod tests {
         assert!(!boxed(&ops));
         assert!(targets.is_empty());
         assert!(ops.iter().any(|op| matches!(op, Op::Text { .. })));
+    }
+
+    #[test]
+    fn a_box_in_error_has_a_thicker_border_in_the_error_colour() {
+        let error = Scheme::light().error;
+        let edged = |ops: &[Op]| {
+            ops.iter()
+                .any(|op| matches!(op, Op::RoundRect { colour, .. } if *colour == error))
+        };
+        let mut widget = entry("kmsconsole_01");
+        let (ops, _) = laid_out(&widget, 600, false);
+        assert!(!edged(&ops));
+        if let Widget::TextEntry { error, .. } = &mut widget {
+            *error = Some("Letters, digits and hyphens only".into());
+        }
+        let (ops, _) = laid_out(&widget, 600, false);
+        assert!(edged(&ops));
     }
 
     #[test]

@@ -597,12 +597,10 @@ impl TreeBuilder<'_, '_> {
                 ..
             } => {
                 let index = self.entries.iter().position(|entry| entry == id);
-                let target = index
-                    .filter(|_| *enabled)
-                    .map(|entry| Target::Entry {
-                        entry,
-                        caret: *caret,
-                    });
+                let target = index.filter(|_| *enabled).map(|entry| Target::Entry {
+                    entry,
+                    caret: *caret,
+                });
                 // The box when it is a target, else the whole widget.
                 let placed = target
                     .and_then(|target| self.target_rect(target))
