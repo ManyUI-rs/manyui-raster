@@ -4,6 +4,9 @@
 
 ### Changed
 
+- `manyui-core` and `manyui-gate` are pinned to `manyui-rs` main `d615274`, which holds MUI-057 stages 1 and 3 (`Document::with_dir`, `with_lang`, `with_literal`, `text_direction`, `escape_controls`, and the text renderers in both directions). A text entry now takes right-to-left text and bidirectional formatting characters (UT-06): the controller sends them as edits. The lock gains `unicode-bidi` (MIT or Apache-2.0), through `manyui-core`.
+- Goldens: the installer screens and the text-entry form are drawn again with the test texts as published (the product name in the header, the form's values), which main's goldens did not match; a press test counts the 13 characters of the published host name. Nothing else changes.
+
 - `manyui-core` and `manyui-gate` are pinned to `manyui-rs` main `ed39b33`, which holds MUI-048 stages 1 and 2 (`Widget::TextEntry`, `EntryIntent`, `TextEdit`, `Document::check_entry_intent`, the TUI's edits) and a gate whose `Controller::Key` needs no `Copy`. The lock gains `unicode-segmentation` (MIT or Apache-2.0), through `manyui-core`.
 - Breaking, for text entries (MUI-048): `RasterKey` is no longer `Copy` (an edit holds its text) and is now `non_exhaustive`, with `Edit(TextEdit)` and `ReleaseHeld`; `RasterOutcome` gains `Entry(EntryIntent)`; `Target` gains `Entry { entry, caret }`; `Role` gains `TextInput`; `AccessNode` gains the field `caret`. A host that copies a key must clone it, and exhaustive matches on `Target` must add an arm. `ZoomOut`, `Left`, `Right`, `Top`, `Bottom` and `Activate` mean their entry keys while an entry has the focus.
 - `manyui-core` and `manyui-gate` are pinned to `manyui-rs` main `802f647`, which holds MUI-056 stage 2 (`Widget::Instrument`). `Role` gains `Instrument` (`non_exhaustive`).

@@ -144,8 +144,9 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "manyui-core"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=ed39b332efd8533345bcf80c8339fe0f2ac068a8#ed39b332efd8533345bcf80c8339fe0f2ac068a8"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=d615274c5b816149019d037d12a17a90b8d2856f#d615274c5b816149019d037d12a17a90b8d2856f"
 dependencies = [
+ "unicode-bidi",
  "unicode-segmentation",
  "zeroize",
 ]
@@ -153,7 +154,7 @@ dependencies = [
 [[package]]
 name = "manyui-gate"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=ed39b332efd8533345bcf80c8339fe0f2ac068a8#ed39b332efd8533345bcf80c8339fe0f2ac068a8"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=d615274c5b816149019d037d12a17a90b8d2856f#d615274c5b816149019d037d12a17a90b8d2856f"
 dependencies = [
  "manyui-core",
 ]
@@ -406,6 +407,12 @@ dependencies = [
  "bytemuck",
  "strict-num",
 ]
+
+[[package]]
+name = "unicode-bidi"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
 
 [[package]]
 name = "unicode-ident"

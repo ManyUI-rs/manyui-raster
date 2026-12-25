@@ -114,6 +114,8 @@ fn typing_in_a_text_entry_gives_entry_intents() {
         ),
         // A pasted line break becomes a space; other controls go.
         (insert("a\r\nb\u{7}"), TextEdit::Insert("a b".into())),
+        // Right-to-left text is typed since MUI-057 (UT-06).
+        (insert("\u{5D0}"), TextEdit::Insert("\u{5D0}".into())),
     ] {
         assert_eq!(c.handle(&doc, key), edited(Some(3), edit));
     }
@@ -122,7 +124,6 @@ fn typing_in_a_text_entry_gives_entry_intents() {
     for key in [
         insert(""),
         insert("\u{7}"),
-        insert("\u{5D0}"),
         RasterKey::Edit(TextEdit::Caret(CaretMove::To(9))),
         RasterKey::Previous,
         RasterKey::Next,
@@ -341,11 +342,11 @@ fn a_press_in_the_box_focuses_and_places_the_caret() {
     let start = targets.hit(host.x + 1, y);
     assert_eq!(start, at(1, 0));
     let end = targets.hit(host.x + host.width - 2, y);
-    assert_eq!(end, at(1, 11));
+    assert_eq!(end, at(1, 13));
     let Some(Target::Entry { caret: middle, .. }) = targets.hit(host.x + 60, y) else {
         panic!("no entry under the pointer");
     };
-    assert!((1..11).contains(&middle), "{middle}");
+    assert!((1..13).contains(&middle), "{middle}");
     // A press focuses the entry and moves its caret there; the release
     // gives nothing more.
     let mut clicks = Clicks::new();
