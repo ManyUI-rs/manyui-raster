@@ -334,13 +334,17 @@ impl Builder<'_, '_> {
             }
             _ => {}
         }
-        let digits_drawn = matches!(
+        // Kinds that already wrote their value (as digits, beside an LED,
+        // above bars) do not write it again.
+        let written = matches!(
             kind,
             InstrumentKind::Sevensegment
                 | InstrumentKind::Analogindicator
                 | InstrumentKind::Kpitile
+                | InstrumentKind::Led
+                | InstrumentKind::Bargraph
         );
-        if let Some(value) = value.filter(|_| !digits_drawn) {
+        if let Some(value) = value.filter(|_| !written) {
             self.paragraph(&value, Weight::Bold, m.heading, s.text)?;
         }
         self.paragraph(text, Weight::Regular, m.body, s.text)
