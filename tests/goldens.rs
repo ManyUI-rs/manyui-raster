@@ -899,7 +899,7 @@ fn instruments_match_their_golden_images() {
             )
             .unwrap();
             let mut gate = ControllerGate::new(screen).unwrap();
-            let token = renderer.draw(&mut gate, &FRENCH).unwrap();
+            let token = renderer.draw(&mut gate, &FRENCH_NNBSP).unwrap();
             gate.presented(token).unwrap();
             assert!(renderer.targets().instrument_fallbacks().is_empty());
             let (w, h, rgb) = png_bytes(&renderer);
