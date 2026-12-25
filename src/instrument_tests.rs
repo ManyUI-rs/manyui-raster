@@ -9,6 +9,7 @@ fn renderer(width: u32, height: u32) -> GraphicalRenderer {
     GraphicalRenderer::new(
         Fonts::noto_sans().unwrap(),
         Style::light(),
+        MissingGlyphs::Replace,
         width,
         height,
         None,

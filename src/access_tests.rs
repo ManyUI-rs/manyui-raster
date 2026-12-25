@@ -11,7 +11,15 @@ const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 800;
 
 fn renderer(style: Style) -> GraphicalRenderer {
-    GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, WIDTH, HEIGHT, None).unwrap()
+    GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        style,
+        MissingGlyphs::Replace,
+        WIDTH,
+        HEIGHT,
+        None,
+    )
+    .unwrap()
 }
 
 fn present(renderer: &mut GraphicalRenderer, gate: &mut ControllerGate) {

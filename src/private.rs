@@ -559,6 +559,7 @@ mod tests {
         GraphicalRenderer::new(
             Fonts::noto_sans().unwrap(),
             Style::light(),
+            crate::MissingGlyphs::Replace,
             WIDTH,
             HEIGHT,
             None,
@@ -658,8 +659,29 @@ mod tests {
 
     #[test]
     fn a_private_draw_never_replaces_a_missing_glyph() {
-        let mut renderer = renderer();
-        renderer.set_missing_glyphs(crate::MissingGlyphs::Replace);
+        // Strict whatever the host chose at construction or since (UT-15).
+        use crate::MissingGlyphs::{Refuse, Replace};
+        for (built, set) in [(Replace, None), (Refuse, None), (Refuse, Some(Replace))] {
+            let mut renderer = GraphicalRenderer::new(
+                Fonts::noto_sans().unwrap(),
+                Style::light(),
+                built,
+                WIDTH,
+                HEIGHT,
+                None,
+            )
+            .unwrap();
+            if let Some(set) = set {
+                renderer.set_missing_glyphs(set);
+            }
+            let chosen = set.unwrap_or(built);
+            refuses_a_missing_glyph(&mut renderer);
+            // The host's choice is kept for the public draws.
+            assert_eq!(renderer.missing_glyphs(), chosen);
+        }
+    }
+
+    fn refuses_a_missing_glyph(renderer: &mut GraphicalRenderer) {
         let view = notice(None, KEY);
         let mut root = view.document().root().clone();
         if let Widget::Group { children, .. } = &mut root {
@@ -686,7 +708,6 @@ mod tests {
                 offset: 13
             })
         );
-        assert_eq!(renderer.missing_glyphs(), crate::MissingGlyphs::Replace);
     }
 
     #[test]
@@ -694,6 +715,7 @@ mod tests {
         let mut renderer = GraphicalRenderer::new(
             Fonts::noto_sans().unwrap(),
             Style::light(),
+            crate::MissingGlyphs::Replace,
             WIDTH,
             360,
             None,

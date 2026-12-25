@@ -7,7 +7,15 @@ use manyui_core::{CaretMove, Choice, EntryIntent, Select, TextEdit};
 use manyui_gate::{Controller, KeyKind, StaleScreen};
 
 fn renderer() -> GraphicalRenderer {
-    GraphicalRenderer::new(Fonts::noto_sans().unwrap(), Style::light(), 1024, 768, None).unwrap()
+    GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        Style::light(),
+        MissingGlyphs::Replace,
+        1024,
+        768,
+        None,
+    )
+    .unwrap()
 }
 
 fn present(renderer: &mut GraphicalRenderer, gate: &mut ControllerGate) {

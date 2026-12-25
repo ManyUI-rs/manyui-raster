@@ -361,6 +361,7 @@ fn screens_match_their_golden_images() {
             let mut renderer = GraphicalRenderer::new(
                 Fonts::noto_sans().unwrap(),
                 style.clone(),
+                MissingGlyphs::Replace,
                 width,
                 height,
                 None,
@@ -571,6 +572,7 @@ fn collections_match_their_golden_images() {
             let mut renderer = GraphicalRenderer::new(
                 Fonts::noto_sans().unwrap(),
                 style.clone(),
+                MissingGlyphs::Replace,
                 width,
                 height,
                 None,
@@ -629,9 +631,15 @@ fn replaced_glyphs_match_their_golden_image() {
         focused: Some("b".into()),
     };
     let screen = document("replaced", "Fichiers", vec![table], vec![]);
-    let mut renderer =
-        GraphicalRenderer::new(Fonts::noto_sans().unwrap(), Style::light(), 800, 600, None)
-            .unwrap();
+    let mut renderer = GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        Style::light(),
+        MissingGlyphs::Replace,
+        800,
+        600,
+        None,
+    )
+    .unwrap();
     renderer.set_missing_glyphs(MissingGlyphs::Replace);
     let mut gate = ControllerGate::new(screen).unwrap();
     let token = renderer.draw(&mut gate, &FRENCH).unwrap();
@@ -705,9 +713,15 @@ fn a_drawing_matches_its_golden_images() {
     let mut failures = Vec::new();
     for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
         let (width, height) = (800, 600);
-        let mut renderer =
-            GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, width, height, None)
-                .unwrap();
+        let mut renderer = GraphicalRenderer::new(
+            Fonts::noto_sans().unwrap(),
+            style,
+            MissingGlyphs::Replace,
+            width,
+            height,
+            None,
+        )
+        .unwrap();
         let mut gate = ControllerGate::new(drawing_screen()).unwrap();
         let token = renderer.draw(&mut gate, &FRENCH).unwrap();
         gate.presented(token).unwrap();
@@ -901,6 +915,7 @@ fn instruments_match_their_golden_images() {
             let mut renderer = GraphicalRenderer::new(
                 Fonts::noto_sans().unwrap(),
                 style.clone(),
+                MissingGlyphs::Replace,
                 width,
                 height,
                 None,
@@ -971,9 +986,15 @@ fn a_form_with_text_entries_matches_its_golden_images() {
     let mut failures = Vec::new();
     for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
         let (width, height) = (1024, 768);
-        let mut renderer =
-            GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, width, height, None)
-                .unwrap();
+        let mut renderer = GraphicalRenderer::new(
+            Fonts::noto_sans().unwrap(),
+            style,
+            MissingGlyphs::Replace,
+            width,
+            height,
+            None,
+        )
+        .unwrap();
         let mut gate = ControllerGate::new(text_entry_screen()).unwrap();
         let token = renderer.draw(&mut gate, &FRENCH_NNBSP).unwrap();
         gate.presented(token).unwrap();
@@ -1112,9 +1133,15 @@ fn text_in_both_directions_matches_its_golden_images() {
     for (name, document, labels) in unicode_screens() {
         for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
             let (width, height) = (1024, 768);
-            let mut renderer =
-                GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, width, height, None)
-                    .unwrap();
+            let mut renderer = GraphicalRenderer::new(
+                Fonts::noto_sans().unwrap(),
+                style,
+                MissingGlyphs::Replace,
+                width,
+                height,
+                None,
+            )
+            .unwrap();
             let mut gate = ControllerGate::new(document.clone()).unwrap();
             let token = renderer.draw(&mut gate, &labels).unwrap();
             gate.presented(token).unwrap();

@@ -65,13 +65,16 @@ and the renderer draws the cursor with its damage.
 
 A grapheme cluster no embedded font draws (CJK, an emoji) is drawn as
 one replacement character U+FFFD, never dropped, and widths and ellipses
-are measured on what is drawn: `MissingGlyphs::Replace`, the default
-since MUI-057 stage 4 (a breaking change). A host that must never show
-two different names alike, such as an installer on a destructive
-confirmation, sets `GraphicalRenderer::set_missing_glyphs(MissingGlyphs::Refuse)`:
-the frame is then refused with `DrawError::MissingGlyph { script, offset }`,
+are measured on what is drawn: `MissingGlyphs::Replace`. There is no
+default: the host passes its choice to `GraphicalRenderer::new`.
+`Replace` suits most screens. A screen where a replaced character could
+mislead, such as an installer's destructive confirmation, where two
+different names must never look alike, uses `MissingGlyphs::Refuse`, at
+construction or with `GraphicalRenderer::set_missing_glyphs` for that
+screen: the frame is then refused with `DrawError::MissingGlyph { script, offset }`,
 which names the cluster's script and its offset in the field, never the
-text. A masked field's label and a private draw always refuse. A U+FFFD
+text. A masked field's label and a private draw always refuse, whatever
+the host chose. A U+FFFD
 already in the text looks the same as a replaced character.
 
 The `private` feature (off by default) draws one kind of private screen, a

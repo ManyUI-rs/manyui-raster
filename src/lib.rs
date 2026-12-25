@@ -50,17 +50,20 @@
 //!
 //! # Missing glyphs
 //!
-//! A grapheme cluster no embedded font draws, such as CJK or an emoji, is
-//! drawn as one replacement character, U+FFFD, measured and cut like any
-//! other ([`MissingGlyphs::Replace`], the default since MUI-057 stage 4: a
-//! breaking change). A host that must never show two names alike, such as
-//! an installer on a destructive confirmation, sets
-//! [`GraphicalRenderer::set_missing_glyphs`]`(`[`MissingGlyphs::Refuse`]`)`:
-//! the frame is then refused with [`DrawError::MissingGlyph`], which names
-//! the cluster's script and its offset in the field, never the text. A
-//! masked field's label and a private draw always refuse, and a private
-//! draw still refuses right-to-left text, formatting characters and
-//! controls (UT-15).
+//! What is done with a grapheme cluster no embedded font draws, such as
+//! CJK or an emoji, is the host's explicit choice, given to
+//! [`GraphicalRenderer::new`]: there is no default. Most screens choose
+//! [`MissingGlyphs::Replace`]: the cluster is drawn as one replacement
+//! character, U+FFFD, measured and cut like any other. A screen where a
+//! replaced character could mislead, such as an installer's destructive
+//! confirmation, where two different names must never look alike, chooses
+//! [`MissingGlyphs::Refuse`], at construction or with
+//! [`GraphicalRenderer::set_missing_glyphs`] for that screen: the frame is
+//! then refused with [`DrawError::MissingGlyph`], which names the
+//! cluster's script and its offset in the field, never the text. A masked
+//! field's label and a private draw always refuse, whatever the host
+//! chose, and a private draw still refuses right-to-left text, formatting
+//! characters and controls (UT-15).
 //!
 //! # Trees, tables and tiles
 //!
@@ -334,13 +337,20 @@ pub struct GraphicalRenderer {
 }
 
 impl GraphicalRenderer {
-    /// A renderer for a `width` × `height` canvas. `physical_mm` is the
-    /// connector's size in millimetres when known (0 or `None`: unknown);
-    /// it chooses the text scale ([`Scale::for_display`]). The scheme's
-    /// failing colour pairs are replaced ([`Scheme::accessible`]).
+    /// A renderer for a `width` × `height` canvas. `missing` is what its
+    /// draws do with a grapheme cluster no embedded font draws, chosen by
+    /// the host, never by default: [`MissingGlyphs::Replace`] for most
+    /// screens, [`MissingGlyphs::Refuse`] where a replaced character could
+    /// mislead, such as a destructive confirmation. A masked field's label
+    /// and a private draw refuse whatever it is (UT-14a, UT-15).
+    /// `physical_mm` is the connector's size in millimetres when known (0
+    /// or `None`: unknown); it chooses the text scale
+    /// ([`Scale::for_display`]). The scheme's failing colour pairs are
+    /// replaced ([`Scheme::accessible`]).
     pub fn new(
         fonts: Fonts,
         style: Style,
+        missing: MissingGlyphs,
         width: u32,
         height: u32,
         physical_mm: Option<(u32, u32)>,
@@ -353,7 +363,8 @@ impl GraphicalRenderer {
         {
             return Err(DrawError::CanvasSize);
         }
-        let engine = TextEngine::new(fonts);
+        let mut engine = TextEngine::new(fonts);
+        engine.set_missing(missing);
         let scale = Scale::for_display(width, height, physical_mm);
         let scheme = style.scheme.accessible();
         let metrics = Metrics::new(&engine, scale);
@@ -395,8 +406,9 @@ impl GraphicalRenderer {
             .map_or((0, 0), |(w, h)| (w.max(0) as u32, h.max(0) as u32))
     }
 
-    /// What to do with characters the embedded font cannot draw in the
-    /// next draws: refuse the frame (the default) or draw U+FFFD for each.
+    /// What to do with characters the embedded fonts cannot draw in the
+    /// next draws, instead of what [`Self::new`] was given: refuse the
+    /// frame or draw U+FFFD for each grapheme cluster.
     pub fn set_missing_glyphs(&mut self, missing: MissingGlyphs) {
         self.engine.set_missing(missing);
     }

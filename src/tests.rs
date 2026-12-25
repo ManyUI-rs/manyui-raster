@@ -81,7 +81,15 @@ fn secret(length: u32) -> Document {
 }
 
 fn renderer(style: Style) -> GraphicalRenderer {
-    GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, WIDTH, HEIGHT, None).unwrap()
+    GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        style,
+        MissingGlyphs::Replace,
+        WIDTH,
+        HEIGHT,
+        None,
+    )
+    .unwrap()
 }
 
 fn shown(renderer: &mut GraphicalRenderer, document: Document) -> ControllerGate {
@@ -184,9 +192,15 @@ fn a_refused_draw_does_not_discard_the_pending_frame() {
     let mut gate = ControllerGate::new(disks(2)).unwrap();
     let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
     // A tiny renderer refuses before writing; the gate's frame stays.
-    let mut tiny =
-        GraphicalRenderer::new(Fonts::noto_sans().unwrap(), Style::light(), 160, 100, None)
-            .unwrap();
+    let mut tiny = GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        Style::light(),
+        MissingGlyphs::Replace,
+        160,
+        100,
+        None,
+    )
+    .unwrap();
     assert_eq!(
         tiny.draw(&mut gate, &Labels::english()),
         Err(DrawError::TooSmall)
@@ -476,9 +490,15 @@ fn long_trailing_choices_are_list_rows_not_a_refusal() {
         // Drawn as rows: the focused row is in the scrolling content.
         assert!(plan.focus.is_some(), "{size:?}");
     }
-    let mut renderer =
-        GraphicalRenderer::new(Fonts::noto_sans().unwrap(), Style::light(), 1024, 768, None)
-            .unwrap();
+    let mut renderer = GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        Style::light(),
+        MissingGlyphs::Replace,
+        1024,
+        768,
+        None,
+    )
+    .unwrap();
     let mut gate = ControllerGate::new(disks).unwrap();
     let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
     gate.presented(token).unwrap();
@@ -667,7 +687,7 @@ fn canvas_sizes_are_bounded() {
         (16_000, 16_000),
     ] {
         assert!(matches!(
-            GraphicalRenderer::new(fonts, Style::light(), w, h, None),
+            GraphicalRenderer::new(fonts, Style::light(), MissingGlyphs::Replace, w, h, None),
             Err(DrawError::CanvasSize)
         ));
     }

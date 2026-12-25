@@ -23,8 +23,8 @@
 //!   (UAX #9 L2) and the glyphs rasterised and hinted by `swash`.
 //!
 //! A grapheme cluster no embedded font draws is drawn as one U+FFFD
-//! ([`MissingGlyphs::Replace`], the default) or refuses the frame
-//! ([`MissingGlyphs::Refuse`]) with its script and its offset, never the
+//! ([`MissingGlyphs::Replace`]) or refuses the frame
+//! ([`MissingGlyphs::Refuse`]), as the host chose, with its script and its offset, never the
 //! text. A private draw is strict ([`TextEngine::set_strict`]): it refuses
 //! controls, right-to-left text, bidirectional formatting characters and
 //! missing glyphs, as before MUI-057 (UT-15).
@@ -67,19 +67,25 @@ pub(crate) enum TextIssue {
 }
 
 /// What to do with a grapheme cluster no embedded font has glyphs for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+///
+/// There is no default: the host chooses when it builds the renderer
+/// ([`crate::GraphicalRenderer::new`]), and may change it between draws
+/// ([`crate::GraphicalRenderer::set_missing_glyphs`]). `Replace` suits
+/// most screens; `Refuse` suits a screen where a replaced character could
+/// mislead, such as a destructive confirmation. A masked field's label and
+/// a private draw refuse whatever the host chose (UT-14a, UT-15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissingGlyphs {
     /// Draw one U+FFFD, the replacement character, for the whole grapheme
     /// cluster (a base and its marks, an emoji ZWJ sequence, a flag),
     /// measured and cut like any text: one visible, distinct placeholder
-    /// per cluster, never dropped (MUI-057, UT-14). The default since
-    /// MUI-057 stage 4, as in `manyui-tui`. A masked field's label and a
-    /// private draw still refuse.
-    #[default]
+    /// per cluster, never dropped (MUI-057, UT-14), as in `manyui-tui`.
+    /// For most screens.
     Replace,
     /// Refuse the whole frame ([`crate::DrawError::MissingGlyph`], which
     /// names the cluster's script and offset, never the text): the host
     /// draws the screen otherwise, as with `manyui-cells` (UT-14a). For a
+    /// screen where a replaced character could mislead, such as a
     /// destructive confirmation, where U+FFFD could make two different
     /// names look alike.
     Refuse,
@@ -395,7 +401,9 @@ impl TextEngine {
             buffer: None,
             scaler: ScaleContext::new(),
             cache: HashMap::new(),
-            missing: MissingGlyphs::default(),
+            // The engine alone, as the layout tests use it, replaces; the
+            // renderer sets the host's choice as it builds it.
+            missing: MissingGlyphs::Replace,
             base: Direction::Ltr,
             language: None,
             strict: false,

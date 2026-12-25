@@ -169,11 +169,27 @@ fn treemap(selected: Option<&str>, revision: u64) -> Document {
 }
 
 fn renderer(style: Style) -> GraphicalRenderer {
-    GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, WIDTH, HEIGHT, None).unwrap()
+    GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        style,
+        crate::MissingGlyphs::Replace,
+        WIDTH,
+        HEIGHT,
+        None,
+    )
+    .unwrap()
 }
 
 fn renderer_at(style: Style, width: u32, height: u32) -> GraphicalRenderer {
-    GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, width, height, None).unwrap()
+    GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        style,
+        crate::MissingGlyphs::Replace,
+        width,
+        height,
+        None,
+    )
+    .unwrap()
 }
 
 /// The plan a draw of the gate's document lays out.

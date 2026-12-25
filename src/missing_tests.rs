@@ -12,16 +12,15 @@ const HEIGHT: u32 = 800;
 const R: &str = "\u{FFFD}";
 
 fn renderer(missing: MissingGlyphs) -> GraphicalRenderer {
-    let mut renderer = GraphicalRenderer::new(
+    GraphicalRenderer::new(
         Fonts::noto_sans().unwrap(),
         Style::light(),
+        missing,
         WIDTH,
         HEIGHT,
         None,
     )
-    .unwrap();
-    renderer.set_missing_glyphs(missing);
-    renderer
+    .unwrap()
 }
 
 fn screen(children: Vec<Widget>) -> Document {
@@ -171,11 +170,10 @@ fn refused_a_missing_glyph_refuses_the_whole_frame_with_its_script_and_offset() 
 }
 
 #[test]
-fn by_default_each_missing_grapheme_cluster_is_one_replacement_character() {
+fn replaced_each_missing_grapheme_cluster_is_one_replacement_character() {
     // A missing cluster, a base with its combining mark or an emoji ZWJ
     // sequence, is one replacement character: drawn exactly as U+FFFD
     // would be.
-    assert_eq!(MissingGlyphs::default(), MissingGlyphs::Replace);
     let cases = [
         ("Fichier 漢字.txt", format!("Fichier {R}{R}.txt")),
         ("a漢\u{301}b", format!("a{R}b")),
@@ -183,8 +181,8 @@ fn by_default_each_missing_grapheme_cluster_is_one_replacement_character() {
         ("\u{1F1EB}\u{1F1F7} drapeau", format!("{R} drapeau")),
     ];
     for (missing, replaced) in cases {
-        let mut a = renderer(MissingGlyphs::default());
-        let mut b = renderer(MissingGlyphs::default());
+        let mut a = renderer(MissingGlyphs::Replace);
+        let mut b = renderer(MissingGlyphs::Replace);
         assert_eq!(
             pixels(&mut a, text(missing)),
             pixels(&mut b, text(&replaced)),
