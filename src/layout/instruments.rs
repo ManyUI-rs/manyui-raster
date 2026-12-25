@@ -124,7 +124,11 @@ pub(crate) fn format_number(value: f64, decimals: Option<usize>) -> String {
             text.trim_end_matches('0').trim_end_matches('.').to_owned()
         }
     };
-    if text.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
+    if text
+        .trim_start_matches('-')
+        .chars()
+        .all(|c| c == '0' || c == '.')
+    {
         text.trim_start_matches('-').to_owned()
     } else {
         text
@@ -133,9 +137,9 @@ pub(crate) fn format_number(value: f64, decimals: Option<usize>) -> String {
 
 fn decimals(kind: InstrumentKind, traits: &Traits) -> Option<usize> {
     match kind {
-        InstrumentKind::Sevensegment => Some(
-            number(traits, "decimals").map_or(1, |decimals| decimals.clamp(0.0, 6.0) as usize),
-        ),
+        InstrumentKind::Sevensegment => {
+            Some(number(traits, "decimals").map_or(1, |decimals| decimals.clamp(0.0, 6.0) as usize))
+        }
         _ => number(traits, "step")
             .filter(|step| *step > 0.0)
             .map(decimals_of),
@@ -234,10 +238,7 @@ fn dashed_arc(cx: f32, cy: f32, radius: f32, from: f32, to: f32) -> Vec<Stroke> 
 /// A radial line at `degrees`, from `inner` to `outer` radius.
 fn radial(cx: f32, cy: f32, (inner, outer): (f32, f32), degrees: f32) -> Stroke {
     Stroke {
-        points: vec![
-            polar(cx, cy, inner, degrees),
-            polar(cx, cy, outer, degrees),
-        ],
+        points: vec![polar(cx, cy, inner, degrees), polar(cx, cy, outer, degrees)],
     }
 }
 
@@ -335,7 +336,9 @@ impl Builder<'_, '_> {
         }
         let digits_drawn = matches!(
             kind,
-            InstrumentKind::Sevensegment | InstrumentKind::Analogindicator | InstrumentKind::Kpitile
+            InstrumentKind::Sevensegment
+                | InstrumentKind::Analogindicator
+                | InstrumentKind::Kpitile
         );
         if let Some(value) = value.filter(|_| !digits_drawn) {
             self.paragraph(&value, Weight::Bold, m.heading, s.text)?;
@@ -381,7 +384,6 @@ impl Builder<'_, '_> {
     fn dial(&mut self, kind: InstrumentKind, ranges: &[Range], traits: &Traits) {
         let s = self.s;
         let side = self.px(160.0);
-        let area = (self.x, self.y, side, side);
         let semicircular = text_trait(traits, "variant") == Some("semicircular");
         let (from, sweep, (cx, cy), radius) = match kind {
             InstrumentKind::Gauge if semicircular => (180.0, 180.0, (0.5, 0.7), 0.44),
@@ -399,6 +401,17 @@ impl Builder<'_, '_> {
                 (90.0 + (360.0 - sweep) / 2.0, sweep, (0.5, 0.5), 0.42)
             }
         };
+        // The square's rows the arc and its outer marks use, so that a
+        // half or narrow arc takes no room above or below it.
+        let ys: Vec<f32> = arc(cx, cy, radius, from, from + sweep)
+            .points
+            .iter()
+            .map(|point| point.y)
+            .collect();
+        let top = (ys.iter().copied().fold(cy, f32::min) - 0.08).max(0.0);
+        let bottom = (ys.iter().copied().fold(cy + 0.03, f32::max) + 0.08).min(1.0);
+        let shift = (top * side as f32).round() as i32;
+        let area = (self.x, self.y - shift, side, side);
         let log = text_trait(traits, "scale") == Some("log");
         let scale = bounds(kind, traits);
         let angle = |value: f64| fraction(value, scale, log).map(|t| from + sweep * t);
@@ -455,13 +468,9 @@ impl Builder<'_, '_> {
         }
         let hub = (unit * 8.0).round() as i32;
         let hub_x = self.x + (cx * side as f32).round() as i32 - hub / 2;
-        let hub_y = self.y + (cy * side as f32).round() as i32 - hub / 2;
+        let hub_y = area.1 + (cy * side as f32).round() as i32 - hub / 2;
         self.disc(hub_x, hub_y, hub, s.text);
-        let used = if semicircular || kind == InstrumentKind::Meter {
-            (cy * side as f32).round() as i32 + hub
-        } else {
-            side
-        };
+        let used = ((bottom - top) * side as f32).round() as i32;
         self.y += used + self.m.unit;
     }
 
@@ -847,7 +856,8 @@ impl Builder<'_, '_> {
                     let text_x = self.x + w + m.unit;
                     let lines =
                         self.lines(Weight::Regular, m.body, label, self.x + self.w - text_x)?;
-                    used = used.max(self.emit(lines, text_x, self.y, Weight::Regular, m.body, s.text));
+                    used =
+                        used.max(self.emit(lines, text_x, self.y, Weight::Regular, m.body, s.text));
                 }
             }
             self.y += used.max(m.body_line.height) + m.unit / 2;
@@ -860,7 +870,11 @@ impl Builder<'_, '_> {
     fn digits(&mut self, digits: &str) -> Result<(), DrawError> {
         let (m, s) = (self.m, self.s);
         let lines = self.lines(Weight::Bold, m.digits, digits, self.w - 2 * m.unit)?;
-        let widest = lines.iter().map(|line| line.width.ceil() as i32).max().unwrap_or(0);
+        let widest = lines
+            .iter()
+            .map(|line| line.width.ceil() as i32)
+            .max()
+            .unwrap_or(0);
         let w = (widest + 2 * m.unit).max(self.px(160.0)).min(self.w);
         let h = lines.len() as i32 * m.digits_line.height + m.unit;
         self.ops.push(Op::RoundRect {

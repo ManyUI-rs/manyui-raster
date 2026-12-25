@@ -21,7 +21,7 @@
   - Ranges are drawn by role and by shape: `Normal` solid and thin in the accent, `Warning` dashed in the warning colour, `Alarm` solid and thick in the error colour. The value is always written as text too: the host's `display`, else the value with the decimals of `step` (a sevensegment's `decimals`), or at most three, and the unit. The host's text equivalent is written under the instrument. The renderer computes no alarm.
   - An instrument this version does not draw, or wider than the column, is drawn as its text equivalent in a box, and listed in `Targets::instrument_fallbacks()` (ID and kind, no text); the frame is never refused for it.
 - Accessibility: `Role::Instrument`, named by the instrument's name, its value the value text, described by the host's text equivalent, with no action.
-- Golden images of a plant screen at 1024 × 3200, light and dark; no other golden changes.
+- Golden images of a plant screen at 1024 × 4000, light and dark; no other golden changes.
 
 - Drawing areas (MUI-055, for Sketcher). `Widget::Drawing` is drawn as its name, then a framed area as wide as the column and as high as the tiles' area, holding the strokes as antialiased lines of varying width (from 1 border to 2 spacing units wide, by each point's width factor), each a non-zero fill of discs and joining quadrilaterals, clipped to the inside of the frame. The strokes are copied into the frame's paint operations and dropped with them; the renderer keeps none.
 - `Targets::drawings()` and `Targets::drawing_at(x, y)`: each drawing area of the frame (`DrawingArea { id, area, visible }`) and a canvas position in its own coordinates (0 to 1), only in its visible part. A drawing area is no pointer target: `hit` and `log_line` do not change.

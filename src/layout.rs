@@ -695,13 +695,7 @@ impl Builder<'_, '_> {
                 display,
                 ranges,
                 traits,
-            } => self.instrument(
-                id,
-                *kind,
-                (name, text, display.as_deref()),
-                ranges,
-                traits,
-            )?,
+            } => self.instrument(id, *kind, (name, text, display.as_deref()), ranges, traits)?,
             Widget::Slot { id } => {
                 let slots = self.slots;
                 let Some(index) = slots.iter().position(|slot| slot.id == *id) else {

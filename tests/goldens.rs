@@ -719,7 +719,8 @@ fn a_drawing_matches_its_golden_images() {
 
 /// A plant screen (MUI-056): one instrument of most stage-1 kinds, with
 /// ranges of every role, limits, a setpoint, markers, and lamps on,
-/// blinking and off. Drawn tall, so that every instrument is in view.
+/// blinking and off. Drawn tall (1024 × 4000), so that every instrument
+/// is in view.
 fn instruments_screen() -> Document {
     use manyui_core::{InstrumentKind, Range, RangeRole, TraitValue};
     let n = TraitValue::Number;
@@ -859,7 +860,11 @@ fn instruments_screen() -> Document {
             instrument(
                 "yield",
                 InstrumentKind::Kpitile,
-                ("Rendement", "92 %, 2 points au-dessus de l’objectif", Some("92 %")),
+                (
+                    "Rendement",
+                    "92 %, 2 points au-dessus de l’objectif",
+                    Some("92 %"),
+                ),
                 Vec::new(),
                 vec![("value", n(92.0)), ("target", n(90.0))],
             ),
@@ -881,7 +886,7 @@ fn instruments_match_their_golden_images() {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
     let mut failures = Vec::new();
     for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
-        let (width, height) = (1024, 3200);
+        let (width, height) = (1024, 4000);
         let mut renderer =
             GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, width, height, None)
                 .unwrap();
