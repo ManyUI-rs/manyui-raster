@@ -94,5 +94,8 @@ has none; a masked field says only its label and how many characters.
 The embedded fonts are Noto Sans 2.015, Noto Sans Arabic 2.013 and Noto
 Sans Hebrew 3.001, each in Regular and Bold, unmodified, under the SIL
 Open Font License 1.1; see `PROVENANCE.md` in each directory of `fonts/`.
-Ship `NOTO_SANS_NOTICE`, `NOTO_SANS_ARABIC_NOTICE` and
-`NOTO_SANS_HEBREW_NOTICE` with any binary using this crate.
+Ship every notice of `FONT_NOTICES` with any binary using this crate:
+each gives the family, its release, its directory under `fonts/` and its
+`OFL.txt`, so that a package copies them all without naming a directory.
+`NOTO_SANS_NOTICE`, `NOTO_SANS_ARABIC_NOTICE` and
+`NOTO_SANS_HEBREW_NOTICE` stay, each one of them.

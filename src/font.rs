@@ -29,6 +29,48 @@ pub const NOTO_SANS_ARABIC_NOTICE: &str = include_str!("../fonts/noto-sans-arabi
 /// binary embedding this crate, as [`NOTO_SANS_NOTICE`] must.
 pub const NOTO_SANS_HEBREW_NOTICE: &str = include_str!("../fonts/noto-sans-hebrew-3.001/OFL.txt");
 
+/// The licence notice of one embedded font family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FontNotice {
+    /// The family's name, such as `Noto Sans Arabic`.
+    pub family: &'static str,
+    /// Its upstream release, such as `2.013`.
+    pub version: &'static str,
+    /// Its directory in this crate, relative to the crate's root, such as
+    /// `fonts/noto-sans-arabic-2.013`: the font files, `OFL.txt`,
+    /// `PROVENANCE.md` and `SHA256SUMS`.
+    pub directory: &'static str,
+    /// Its `OFL.txt`, unmodified: the SIL Open Font License 1.1 and the
+    /// copyright notice.
+    pub licence: &'static str,
+}
+
+/// Every embedded font family's notice, Noto Sans first: each must ship
+/// with any binary using this crate. A product copies them from here,
+/// so that a new font or release reaches its package without a path
+/// written in it.
+pub const FONT_NOTICES: &[FontNotice] = &[
+    FontNotice {
+        family: "Noto Sans",
+        version: NOTO_SANS_VERSION,
+        directory: "fonts/noto-sans-2.015",
+        licence: NOTO_SANS_NOTICE,
+    },
+    FontNotice {
+        family: "Noto Sans Arabic",
+        version: NOTO_SANS_ARABIC_VERSION,
+        directory: "fonts/noto-sans-arabic-2.013",
+        licence: NOTO_SANS_ARABIC_NOTICE,
+    },
+    FontNotice {
+        family: "Noto Sans Hebrew",
+        version: NOTO_SANS_HEBREW_VERSION,
+        directory: "fonts/noto-sans-hebrew-3.001",
+        licence: NOTO_SANS_HEBREW_NOTICE,
+    },
+];
+
 static REGULAR: &[u8] = include_bytes!("../fonts/noto-sans-2.015/NotoSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/noto-sans-2.015/NotoSans-Bold.ttf");
 static ARABIC_REGULAR: &[u8] =
@@ -336,6 +378,39 @@ mod tests {
         }
         assert_eq!(NOTO_SANS_ARABIC_VERSION, "2.013");
         assert_eq!(NOTO_SANS_HEBREW_VERSION, "3.001");
+    }
+
+    #[test]
+    fn each_listed_directory_holds_its_font_and_that_licence() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let families: Vec<&str> = FONT_NOTICES.iter().map(|notice| notice.family).collect();
+        assert_eq!(
+            families,
+            ["Noto Sans", "Noto Sans Arabic", "Noto Sans Hebrew"]
+        );
+        for notice in FONT_NOTICES {
+            let directory = root.join(notice.directory);
+            assert!(directory.is_dir(), "{}", notice.directory);
+            assert!(notice.directory.ends_with(&format!("-{}", notice.version)));
+            let licence = std::fs::read_to_string(directory.join("OFL.txt")).unwrap();
+            assert_eq!(licence, notice.licence, "{}", notice.directory);
+            assert!(licence.contains("SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007"));
+            // The embedded font files are in that directory.
+            let stem = notice.family.replace(' ', "");
+            for weight in ["Regular", "Bold"] {
+                assert!(directory.join(format!("{stem}-{weight}.ttf")).is_file());
+            }
+        }
+        // Every embedded font is covered: the existing notices included.
+        let licences: Vec<&str> = FONT_NOTICES.iter().map(|notice| notice.licence).collect();
+        assert_eq!(
+            licences,
+            [
+                NOTO_SANS_NOTICE,
+                NOTO_SANS_ARABIC_NOTICE,
+                NOTO_SANS_HEBREW_NOTICE
+            ]
+        );
     }
 
     #[test]

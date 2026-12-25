@@ -181,8 +181,9 @@ pub use controller::{
 };
 pub use drawing::DrawingArea;
 pub use font::{
-    FontError, Fonts, Weight, NOTO_SANS_ARABIC_NOTICE, NOTO_SANS_ARABIC_VERSION,
-    NOTO_SANS_HEBREW_NOTICE, NOTO_SANS_HEBREW_VERSION, NOTO_SANS_NOTICE, NOTO_SANS_VERSION,
+    FontError, FontNotice, Fonts, Weight, FONT_NOTICES, NOTO_SANS_ARABIC_NOTICE,
+    NOTO_SANS_ARABIC_VERSION, NOTO_SANS_HEBREW_NOTICE, NOTO_SANS_HEBREW_VERSION, NOTO_SANS_NOTICE,
+    NOTO_SANS_VERSION,
 };
 pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
