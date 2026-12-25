@@ -16,7 +16,13 @@ fn renderer(width: u32, height: u32) -> GraphicalRenderer {
     .unwrap()
 }
 
-fn instrument(kind: InstrumentKind, traits: Vec<(&str, TraitValue)>) -> Widget {
+fn instrument(kind: InstrumentKind, mut traits: Vec<(&str, TraitValue)>) -> Widget {
+    // A stack light is drawn only with every tier named.
+    if kind == InstrumentKind::Stacklight && traits.is_empty() {
+        let labels = ["Fault", "Warning", "Running"];
+        let labels = labels.map(|label| TraitValue::Text(label.into()));
+        traits.push(("labels", TraitValue::Array(labels.to_vec())));
+    }
     Widget::Instrument {
         id: "i".into(),
         kind,
@@ -111,4 +117,19 @@ fn the_accessibility_node_gives_the_value_and_the_equivalent() {
     assert_eq!(node.description.as_deref(), Some("4.2 bar, normal"));
     assert!(node.bounds.is_some() && !node.offscreen);
     assert!(!node.actions.focus && !node.actions.click && node.target.is_none());
+}
+
+#[test]
+fn a_stack_light_with_an_unnamed_tier_falls_back() {
+    let mut renderer = renderer(800, 600);
+    let text = |label: &str| TraitValue::Text(label.into());
+    let labels = TraitValue::Array(vec![text("Fault"), text(" "), text("Running")]);
+    let widget = instrument(InstrumentKind::Stacklight, vec![("labels", labels)]);
+    drawn(&mut renderer, screen(widget));
+    assert_eq!(renderer.targets().instrument_fallbacks().len(), 1);
+    // Every tier named: drawn.
+    let labels = TraitValue::Array(vec![text("Fault"), text("Warning"), text("Running")]);
+    let widget = instrument(InstrumentKind::Stacklight, vec![("labels", labels)]);
+    drawn(&mut renderer, screen(widget));
+    assert!(renderer.targets().instrument_fallbacks().is_empty());
 }

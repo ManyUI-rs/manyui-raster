@@ -10,11 +10,14 @@
 //! the value with as many decimals as `step` has (a sevensegment's
 //! `decimals`), or at most three when `step` is 0, then the unit. The
 //! host's text equivalent is written under the instrument, since it states
-//! what the host derived (an alarm, a stale reading).
+//! what the host derived (an alarm, a stale reading), unless, trimmed, it
+//! only repeats the value written.
 //!
-//! An instrument whose kind this version does not draw, or whose minimum
-//! box is wider than the column, is drawn as its text equivalent in a box
-//! instead, and reported ([`super::Plan::fallbacks`]); the frame is never
+//! An instrument whose kind this version does not draw, whose minimum box
+//! is wider than the column, or a stack light with a tier that has no
+//! label (a lamp's colour alone never says what it stands for; in the dark
+//! scheme the accent and the focus colour are both blue), is drawn as its
+//! text equivalent in a box instead, and reported ([`super::Plan::fallbacks`]); the frame is never
 //! refused for it. A sparkline is never drawn, not even in a KPI tile: its
 //! history is the browser's.
 
@@ -58,6 +61,28 @@ fn items<'t>(traits: &'t Traits, name: &str) -> &'t [TraitValue] {
         Some(TraitValue::Array(items)) => items,
         _ => &[],
     }
+}
+
+/// A stack light's tiers, top first: `tiers`, else red, amber, green.
+fn tiers(traits: &Traits) -> Vec<&str> {
+    match trait_value(traits, "tiers") {
+        Some(TraitValue::Array(tiers)) => tiers
+            .iter()
+            .filter_map(|tier| match tier {
+                TraitValue::Text(tier) => Some(tier.as_str()),
+                _ => None,
+            })
+            .collect(),
+        _ => vec!["red", "amber", "green"],
+    }
+}
+
+/// Whether every tier of a stack light has a non-empty label.
+fn tiers_named(traits: &Traits) -> bool {
+    let labels = items(traits, "labels");
+    (0..tiers(traits).len()).all(|index| {
+        matches!(labels.get(index), Some(TraitValue::Text(label)) if !label.trim().is_empty())
+    })
 }
 
 /// A trait value as a number: finite, or an infinity; `None` for NaN, a
@@ -291,7 +316,10 @@ impl Builder<'_, '_> {
         traits: &Traits,
     ) -> Result<(), DrawError> {
         let fits = minimum_width(kind).is_some_and(|width| self.px(width) <= self.w);
-        if !fits {
+        // A stack light tier is never drawn without its name: a lamp's
+        // colour alone does not say what it stands for.
+        let named = kind != InstrumentKind::Stacklight || tiers_named(traits);
+        if !fits || !named {
             return self.instrument_fallback(id, kind, name, text);
         }
         let (m, s) = (self.m, self.s);
@@ -344,8 +372,13 @@ impl Builder<'_, '_> {
                 | InstrumentKind::Led
                 | InstrumentKind::Bargraph
         );
+        // The host's text is not written when it only repeats the value.
+        let repeats = value.as_deref().map(str::trim) == Some(text.trim());
         if let Some(value) = value.filter(|_| !written) {
             self.paragraph(&value, Weight::Bold, m.heading, s.text)?;
+        }
+        if repeats {
+            return Ok(());
         }
         self.paragraph(text, Weight::Regular, m.body, s.text)
     }
@@ -794,17 +827,7 @@ impl Builder<'_, '_> {
     /// outline when off; each tier's label beside it.
     fn stacklight(&mut self, traits: &Traits) -> Result<(), DrawError> {
         let (m, s) = (self.m, self.s);
-        let default_tiers = ["red", "amber", "green"];
-        let tiers: Vec<&str> = match trait_value(traits, "tiers") {
-            Some(TraitValue::Array(tiers)) => tiers
-                .iter()
-                .filter_map(|tier| match tier {
-                    TraitValue::Text(tier) => Some(tier.as_str()),
-                    _ => None,
-                })
-                .collect(),
-            _ => default_tiers.to_vec(),
-        };
+        let tiers = tiers(traits);
         let states = items(traits, "value");
         let labels = items(traits, "labels");
         let (w, h) = (self.px(48.0), self.px(24.0));
