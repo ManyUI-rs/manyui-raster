@@ -8,11 +8,17 @@
 //! gives for the same embedded font files (`--utf8-clusters`, the script
 //! and language given), so that a change of shaper shows as a test
 //! failure, not only as pixels.
+//!
+//! The literal mark (UT-13) is checked the same way through the document
+//! layout: the glyphs a literal text, a literal column and the same text
+//! not literal are drawn with, beside the fields after them.
 
 use manyui_cli::bidi;
-use manyui_core::Direction;
+use manyui_core::{Align, CheckState, Column, Direction, Document, Labels, TableRow, Widget};
 
 use crate::font::{Face, Family, Fonts, Weight};
+use crate::layout::{self, Look, Metrics, Op, Scale};
+use crate::style::Scheme;
 use crate::text::{MissingGlyphs, TextEngine, TextIssue};
 
 fn engine() -> TextEngine {
@@ -445,4 +451,269 @@ fn private_text_keeps_refusing_what_mui_057_draws_in_public_text() {
     ));
     engine.set_strict(false);
     assert!(engine.lines(Weight::Regular, 18, "\u{5D0}", 100.0).is_ok());
+}
+
+// UT-13 through the document layout: the glyphs a literal widget or a
+// literal column is drawn with, as `layout::plan` gives them, so that the
+// whole document → raster path is checked, not only `bidi::prepare`.
+
+/// A disk model holding a right-to-left override.
+const MODEL: &str = "nvme\u{202E}abc";
+/// The model as a literal field shows it: the override escaped, `abc` in
+/// logical order.
+const LITERAL: &str = "nvme<U+202E>abc";
+/// The model as a public field shows it: the override applied, inside the
+/// field only.
+const APPLIED: &str = "nvmecba";
+/// A serial that reads differently reversed.
+const SERIAL: &str = "SN-42";
+
+/// One text line as laid out: its baseline, its left edge, its glyphs
+/// left to right (family and ID), and what they read.
+struct DrawnLine {
+    baseline: i32,
+    x: i32,
+    glyphs: Vec<(Family, u16)>,
+    shown: String,
+}
+
+/// Each text line of `document` laid out at 1280 × 800, its glyphs read
+/// back through the cmap of Noto Sans in the line's weight. A glyph of
+/// another font, or one no ASCII character maps to, reads `?`.
+fn laid_out(document: &Document) -> Vec<DrawnLine> {
+    fn collect<'p>(op: &'p Op, out: &mut Vec<&'p Op>) {
+        match op {
+            Op::Text { .. } => out.push(op),
+            Op::ClipX { op, .. } => collect(op, out),
+            _ => {}
+        }
+    }
+    let fonts = Fonts::noto_sans().unwrap();
+    let mut engine = engine();
+    let look = Look {
+        metrics: Metrics::new(&engine, Scale::ONE),
+        scheme: Scheme::light(),
+        product: None,
+        logo: None,
+    };
+    let plan = layout::plan(
+        &mut engine,
+        &look,
+        &Labels::english(),
+        (document, &[]),
+        None,
+        (1280, 800),
+    )
+    .unwrap();
+    let mut texts = Vec::new();
+    for op in plan.fixed.iter().chain(&plan.content) {
+        collect(op, &mut texts);
+    }
+    texts
+        .into_iter()
+        .filter_map(|op| match op {
+            Op::Text {
+                x,
+                baseline,
+                line,
+                weight,
+                ..
+            } => Some((*x, *baseline, line, *weight)),
+            _ => None,
+        })
+        .map(|(x, baseline, line, weight)| {
+            let mut placed = line.glyphs.clone();
+            placed.sort_by(|a, b| a.x.total_cmp(&b.x));
+            let glyphs: Vec<(Family, u16)> = placed
+                .iter()
+                .map(|glyph| (glyph.family, glyph.id))
+                .collect();
+            let charmap = fonts.face(face(Family::Latin, weight)).charmap();
+            let shown = glyphs
+                .iter()
+                .map(|(family, id)| match family {
+                    Family::Latin => (' '..='~').find(|c| charmap.map(*c) == *id),
+                    _ => None,
+                })
+                .map(|c| c.unwrap_or('?'))
+                .collect();
+            DrawnLine {
+                baseline,
+                x,
+                glyphs,
+                shown,
+            }
+        })
+        .collect()
+}
+
+/// The texts of the lines of `document`, top to bottom, left to right.
+fn shown_lines(document: &Document) -> Vec<String> {
+    let mut lines = laid_out(document);
+    lines.sort_by_key(|line| (line.baseline, line.x));
+    lines.into_iter().map(|line| line.shown).collect()
+}
+
+/// The glyphs of the one line of `document` that reads `shown`.
+fn line_reading(document: &Document, shown: &str) -> Vec<(Family, u16)> {
+    let mut found: Vec<DrawnLine> = laid_out(document)
+        .into_iter()
+        .filter(|line| line.shown == shown)
+        .collect();
+    assert_eq!(found.len(), 1, "{shown:?} in {:?}", shown_lines(document));
+    found.remove(0).glyphs
+}
+
+fn page(children: Vec<Widget>) -> Document {
+    Document::new(
+        "s".into(),
+        "Disques".into(),
+        Widget::Group {
+            id: "root".into(),
+            label: String::new(),
+            children,
+        },
+    )
+    .unwrap()
+}
+
+/// A model, then its serial, each a text widget of its own, and a check
+/// whose label is the model: the label, the separator and the state are
+/// one composite line.
+fn model_texts() -> Document {
+    page(vec![
+        Widget::Text {
+            id: "model".into(),
+            text: MODEL.into(),
+        },
+        Widget::Text {
+            id: "serial".into(),
+            text: SERIAL.into(),
+        },
+        Widget::Check {
+            id: "check".into(),
+            label: MODEL.into(),
+            state: CheckState::Passed,
+        },
+    ])
+}
+
+/// A disk table: model, serial and size.
+fn disk_table() -> Document {
+    let column = |header: &str, align| Column {
+        header: header.into(),
+        align,
+    };
+    page(vec![Widget::Table {
+        id: "disks".into(),
+        columns: vec![
+            column("Modèle", Align::Start),
+            column("Série", Align::Start),
+            column("Taille", Align::End),
+        ],
+        sort: None,
+        rows: vec![TableRow {
+            id: "nvme0".into(),
+            cells: vec![MODEL.into(), SERIAL.into(), "1 To".into()],
+        }],
+        window: None,
+        focused: None,
+    }])
+}
+
+/// The cells of the table's one row, left to right.
+fn row_of(document: &Document) -> Vec<String> {
+    let lines = laid_out(document);
+    let baseline = lines
+        .iter()
+        .find(|line| line.shown == SERIAL)
+        .map(|line| line.baseline)
+        .unwrap_or_else(|| panic!("no serial in {:?}", shown_lines(document)));
+    let mut row: Vec<DrawnLine> = lines
+        .into_iter()
+        .filter(|line| line.baseline == baseline)
+        .collect();
+    row.sort_by_key(|line| line.x);
+    row.into_iter().map(|line| line.shown).collect()
+}
+
+/// The composite line of the check: `label`, the separator, the state.
+fn check_line(label: &str) -> String {
+    let labels = Labels::english();
+    format!(
+        "{label}{}{}",
+        labels.separator,
+        CheckState::Passed.display(&labels)
+    )
+}
+
+#[test]
+fn a_literal_text_draws_the_override_escaped_and_keeps_its_order() {
+    // UT-13: an erase confirmation names the disk as the host gives it.
+    let document = model_texts().with_literal("model").unwrap();
+    assert_eq!(
+        line_reading(&document, LITERAL),
+        glyphs_of(Family::Latin, LITERAL)
+    );
+    let lines = shown_lines(&document);
+    assert!(lines.iter().all(|line| line != APPLIED), "{lines:?}");
+    // The next field keeps its order.
+    assert_eq!(
+        line_reading(&document, SERIAL),
+        glyphs_of(Family::Latin, SERIAL)
+    );
+    // A literal check: its label escaped, the separator and the state in
+    // their order after it.
+    let document = model_texts().with_literal("check").unwrap();
+    let composite = check_line(LITERAL);
+    assert_eq!(
+        line_reading(&document, &composite),
+        glyphs_of(Family::Latin, &composite)
+    );
+}
+
+#[test]
+fn a_literal_column_draws_the_override_escaped_and_keeps_its_order() {
+    // A disk table with the model column literal: the model escaped, the
+    // serial and the size in their order.
+    let document = disk_table().with_literal_column("disks", 0).unwrap();
+    assert_eq!(row_of(&document), [LITERAL, SERIAL, "1 To"]);
+    assert_eq!(
+        line_reading(&document, LITERAL),
+        glyphs_of(Family::Latin, LITERAL)
+    );
+    // The whole table marked literal does the same for its cells.
+    let document = disk_table().with_literal("disks").unwrap();
+    assert_eq!(row_of(&document), [LITERAL, SERIAL, "1 To"]);
+}
+
+#[test]
+fn an_override_in_a_public_field_never_leaves_it() {
+    // UT-10 and UT-11, through the layout: the same model, not literal,
+    // has its override applied, to the rest of its own field only.
+    let document = model_texts();
+    assert_eq!(
+        line_reading(&document, APPLIED),
+        glyphs_of(Family::Latin, APPLIED)
+    );
+    assert_eq!(
+        line_reading(&document, SERIAL),
+        glyphs_of(Family::Latin, SERIAL)
+    );
+    // In a composite line, the separator and the state after the label
+    // keep their order.
+    let composite = check_line(APPLIED);
+    assert_eq!(
+        line_reading(&document, &composite),
+        glyphs_of(Family::Latin, &composite)
+    );
+    // In a table, the next columns keep theirs.
+    let document = disk_table();
+    assert_eq!(row_of(&document), [APPLIED, SERIAL, "1 To"]);
+    assert_eq!(
+        line_reading(&document, APPLIED),
+        glyphs_of(Family::Latin, APPLIED)
+    );
+    let lines = shown_lines(&document);
+    assert!(lines.iter().all(|line| !line.contains('<')), "{lines:?}");
 }
