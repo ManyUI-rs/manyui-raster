@@ -1,8 +1,9 @@
 # manyui-raster
 
 Draws public ManyUI documents as antialiased graphics on a pixel canvas,
-for Linux KMS: Noto Sans text shaped and hinted by `swash`, a header, a
-centred content column, list rows and buttons with a focus ring, warning
+for Linux KMS: text in both directions, in Noto Sans with Noto Sans Arabic
+and Hebrew as fallbacks, shaped by `harfrust` and hinted and rasterised by
+`swash`, a header, a centred content column, list rows and buttons with a focus ring, warning
 boxes, progress bars, and masked fields drawn as dots, in a light or dark
 scheme whose contrast is checked.
 
@@ -10,9 +11,21 @@ It is the graphical renderer of the design `architecture/kms-graphical-renderer.
 (stage 1), shared by the KMS interface and the desktop backend
 (`architecture/desktop-backend.md`, MUI-053). Keys act only on the frame
 on screen, through `manyui-gate`, as with `manyui-cells`. A frame it
-cannot draw whole (text without glyphs, right-to-left text, a display too
-small) is refused before any pixel changes, and the host draws that
-screen with `manyui-cells`.
+cannot draw whole (a display too small, or text without glyphs when the
+host refuses it) is refused before any pixel changes, and the host draws
+that screen with `manyui-cells`.
+
+Text in both directions (MUI-057 stage 4): each text field is drawn as a
+bidirectional isolate of its first-strong direction, else the document's
+`dir`, so that no field reorders another or a label; controls are drawn
+as visible escapes, and untrusted text and text the host marks literal
+show their formatting characters escaped too. Runs are split by script
+and level, each grapheme cluster takes the first embedded font that
+covers it (so a base keeps its marks), and runs are shaped by `harfrust`
+in the document's `lang`, Latin included. The layout is not mirrored for
+a right-to-left document yet (UT-20). A private draw stays strict, as
+before: right-to-left text, formatting characters, controls and missing
+glyphs refuse it.
 
 Trees, tables and tiles (MUI-024 to MUI-031) are drawn too:
 
@@ -50,15 +63,16 @@ buttons, and every step can be done with the pointer alone: each frame
 keeps its pointer targets, `Clicks` turns presses and releases into keys,
 and the renderer draws the cursor with its damage.
 
-A host may opt in to drawing what the font lacks instead of refusing:
-with `GraphicalRenderer::set_missing_glyphs(MissingGlyphs::Replace)`, each
-character Noto Sans cannot draw (with the marks and joiners that follow
-it) is drawn as one replacement character U+FFFD, never dropped, and
-widths and ellipses are measured on what is drawn. The default,
-`MissingGlyphs::Refuse`, refuses the whole frame as before; an installer
-keeps the default. Right-to-left and control characters are refused
-either way, and a masked field's label and a private draw always refuse.
-A U+FFFD already in the text looks the same as a replaced character.
+A grapheme cluster no embedded font draws (CJK, an emoji) is drawn as
+one replacement character U+FFFD, never dropped, and widths and ellipses
+are measured on what is drawn: `MissingGlyphs::Replace`, the default
+since MUI-057 stage 4 (a breaking change). A host that must never show
+two different names alike, such as an installer on a destructive
+confirmation, sets `GraphicalRenderer::set_missing_glyphs(MissingGlyphs::Refuse)`:
+the frame is then refused with `DrawError::MissingGlyph { script, offset }`,
+which names the cluster's script and its offset in the field, never the
+text. A masked field's label and a private draw always refuse. A U+FFFD
+already in the text looks the same as a replaced character.
 
 The `private` feature (off by default) draws one kind of private screen, a
 notice with a recovery key and its QR code, into a `PrivateFrame` that is
@@ -74,6 +88,8 @@ on each node. A host publishes it only once that frame is presented, and
 maps it to its platform (AccessKit for `manyui-desktop`). A private frame
 has none; a masked field says only its label and how many characters.
 
-The embedded font is Noto Sans 2.015 under the SIL Open Font License 1.1;
-see `fonts/noto-sans-2.015/PROVENANCE.md`. Ship `NOTO_SANS_NOTICE` with any
-binary using this crate.
+The embedded fonts are Noto Sans 2.015, Noto Sans Arabic 2.013 and Noto
+Sans Hebrew 3.001, each in Regular and Bold, unmodified, under the SIL
+Open Font License 1.1; see `PROVENANCE.md` in each directory of `fonts/`.
+Ship `NOTO_SANS_NOTICE`, `NOTO_SANS_ARABIC_NOTICE` and
+`NOTO_SANS_HEBREW_NOTICE` with any binary using this crate.
