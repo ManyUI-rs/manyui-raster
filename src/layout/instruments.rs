@@ -208,6 +208,56 @@ pub(crate) fn value_text(
     }
 }
 
+/// The text beside each bar of a bar graph, in order: `{name}{separator}`
+/// then the value with its unit, or the value alone for a bar without a
+/// name; an en dash for a value that cannot be written.
+pub(crate) fn bar_texts(traits: &Traits, separator: &str) -> Vec<String> {
+    let kind = InstrumentKind::Bargraph;
+    let names = items(traits, "bars");
+    items(traits, "value")
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let number = reading(Some(value)).map_or(NO_VALUE.to_owned(), |value| {
+                format_number(value, decimals(kind, traits))
+            });
+            let number = with_unit(number, kind, traits);
+            match names.get(index) {
+                Some(TraitValue::Text(name)) if !name.is_empty() => {
+                    format!("{name}{separator}{number}")
+                }
+                _ => number,
+            }
+        })
+        .collect()
+}
+
+/// A KPI tile's difference from its target: the value minus `target`,
+/// when both are finite.
+fn kpi_difference(traits: &Traits) -> Option<f64> {
+    reading(trait_value(traits, "value"))
+        .filter(|value| value.is_finite())
+        .zip(number(traits, "target"))
+        .map(|(value, target)| value - target)
+        .filter(|difference| difference.is_finite())
+}
+
+/// A KPI tile's difference from its target as text: `+`, a minus sign
+/// (U+2212) or nothing, the difference's magnitude and the unit.
+pub(crate) fn kpi_difference_text(traits: &Traits) -> Option<String> {
+    let difference = kpi_difference(traits)?;
+    let kind = InstrumentKind::Kpitile;
+    let number = format_number(difference.abs(), decimals(kind, traits));
+    let sign = if difference > 0.0 {
+        "+"
+    } else if difference < 0.0 {
+        "\u{2212}"
+    } else {
+        ""
+    };
+    Some(with_unit(format!("{sign}{number}"), kind, traits))
+}
+
 /// The narrowest column an instrument is drawn in, at scale 1.
 fn minimum_width(kind: InstrumentKind) -> Option<f32> {
     Some(match kind {
@@ -755,27 +805,16 @@ impl Builder<'_, '_> {
         }
         let log = text_trait(traits, "scale") == Some("log");
         let scale = bounds(kind, traits);
-        let names = items(traits, "bars");
+        let texts = bar_texts(traits, self.labels.separator);
         let width = (self.w * 3 / 5).min(self.px(320.0));
         let bar_h = self.px(16.0);
         let row_h = m.body_line.height.max(bar_h + self.px(8.0));
-        for (index, value) in items(traits, "value").iter().enumerate() {
-            let got = reading(Some(value));
-            let t = got.and_then(|value| fraction(value, scale, log));
+        for (value, label) in items(traits, "value").iter().zip(&texts) {
+            let t = reading(Some(value)).and_then(|value| fraction(value, scale, log));
             let y = self.y + (m.body_line.height - bar_h).max(0) / 2;
             self.bar((self.x, y, width, bar_h), t, kind, ranges, traits);
-            let number = got.map_or(NO_VALUE.to_owned(), |value| {
-                format_number(value, decimals(kind, traits))
-            });
-            let number = with_unit(number, kind, traits);
-            let label = match names.get(index) {
-                Some(TraitValue::Text(name)) if !name.is_empty() => {
-                    format!("{name}{}{number}", self.labels.separator)
-                }
-                _ => number,
-            };
             let text_x = self.x + width + m.unit;
-            let lines = self.lines(Weight::Regular, m.body, &label, self.x + self.w - text_x)?;
+            let lines = self.lines(Weight::Regular, m.body, label, self.x + self.w - text_x)?;
             let used = self.emit(lines, text_x, self.y, Weight::Regular, m.body, s.text);
             self.y += used.max(row_h) + m.unit / 2;
         }
@@ -924,10 +963,7 @@ impl Builder<'_, '_> {
         let (m, s) = (self.m, self.s);
         let w = self.w.min(self.px(320.0));
         let value_lines = self.lines(Weight::Bold, m.title, shown, w - 2 * m.unit)?;
-        let value = reading(trait_value(traits, "value")).filter(|value| value.is_finite());
-        let difference = value
-            .zip(number(traits, "target"))
-            .map(|(value, target)| value - target);
+        let difference = kpi_difference(traits);
         let mut h = value_lines.len() as i32 * m.title_line.height + 2 * m.unit;
         if difference.is_some() {
             h += m.body_line.height;
@@ -959,15 +995,7 @@ impl Builder<'_, '_> {
                 colour: s.muted,
                 inner: s.surface,
             });
-            let number = format_number(difference.abs(), decimals(InstrumentKind::Kpitile, traits));
-            let sign = if difference > 0.0 {
-                "+"
-            } else if difference < 0.0 {
-                "\u{2212}"
-            } else {
-                ""
-            };
-            let text = with_unit(format!("{sign}{number}"), InstrumentKind::Kpitile, traits);
+            let text = kpi_difference_text(traits).unwrap_or_default();
             let text_x = x + size + m.unit / 2;
             let lines = self.lines(Weight::Regular, m.body, &text, self.x + w - m.unit - text_x)?;
             self.emit(lines, text_x, y, Weight::Regular, m.body, s.muted);

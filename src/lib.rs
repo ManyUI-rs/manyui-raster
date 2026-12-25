@@ -138,9 +138,39 @@ pub use style::{
 };
 pub use text::MissingGlyphs;
 
-use manyui_core::{Document, Labels, Widget};
+use manyui_core::{Document, InstrumentKind, Labels, TraitValue, Widget};
 use manyui_gate::DrawFailure;
 use zeno::{Command, PathBuilder};
+
+/// An instrument's value as this renderer writes it (MUI-056): the host's
+/// `display` when given, else the value with the decimals of `step` (a
+/// seven-segment's `decimals`), or at most three, and the unit; an en dash
+/// for a value that cannot be written. `None` for an LED, a stack light or
+/// a bar graph, whose value is not one number. The same text is
+/// [`AccessNode::value`]; a platform layer describing an instrument to
+/// assistive technology takes it from here, so that the formatting has one
+/// source.
+pub fn instrument_value_text(
+    kind: InstrumentKind,
+    traits: &[(String, TraitValue)],
+    display: Option<&str>,
+) -> Option<String> {
+    layout::instruments::value_text(kind, traits, display)
+}
+
+/// The text beside each bar of a bar graph (MUI-056), in order, as this
+/// renderer writes it: the bar's name, `labels.separator`, then the value
+/// and the unit; the value alone for a bar without a name.
+pub fn bargraph_texts(traits: &[(String, TraitValue)], labels: &Labels<'_>) -> Vec<String> {
+    layout::instruments::bar_texts(traits, labels.separator)
+}
+
+/// A KPI tile's difference from its `target` (MUI-056), as this renderer
+/// writes it: `+`, a minus sign (U+2212) or nothing, the magnitude and the
+/// unit. `None` without a finite value and a target.
+pub fn kpi_difference_text(traits: &[(String, TraitValue)]) -> Option<String> {
+    layout::instruments::kpi_difference_text(traits)
+}
 
 use canvas::{Canvas, Clip};
 use layout::{Direction, Look, MarkKind, Metrics, Op};

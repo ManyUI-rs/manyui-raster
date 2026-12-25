@@ -12,6 +12,10 @@
 
 ### Added
 
+- `instrument_value_text(kind, traits, display)`, `bargraph_texts(traits, labels)` and `kpi_difference_text(traits)`: the texts this renderer writes for an instrument (MUI-056), public, so that a platform layer describing instruments to assistive technology, such as gui-desktop's AccessKit mapping, takes the number formatting from one source (DesktopApp's request). The bar graph and the KPI tile draw through them; the goldens do not change.
+
+  Assisted-by: AI.
+
 - Instruments (MUI-056 stage 3, display only). Each stage-1 kind is drawn natively from its traits in the scheme's colours, never in a colour from the traits:
   - gauges, meters and dials as an arc scale with ticks, a needle and its hub, limits (`lolo`, `lo`, `hi`, `hihi`) as marks across the track and the setpoint as an accent mark;
   - tanks, thermometers and vertical fills as a body filled from the bottom, ranges in a band on the left, limits and markers across it, ticks on the right;
