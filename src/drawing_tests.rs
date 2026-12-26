@@ -150,3 +150,272 @@ fn the_accessibility_node_names_the_area_and_gives_its_equivalent() {
     assert!(node.bounds.is_some() && !node.offscreen);
     assert!(!node.actions.focus && !node.actions.click && node.target.is_none());
 }
+
+/// A stroke of `points` points from the left edge, `y` down, its width
+/// factor growing.
+fn line(y: f32, points: usize) -> Stroke {
+    let point = |x, y, width| StrokePoint { x, y, width };
+    Stroke {
+        points: (0..points)
+            .map(|index| {
+                let t = (index as f32 / 24.0).min(1.0);
+                point(t, (y + t / 4.0).min(1.0), t)
+            })
+            .collect(),
+    }
+}
+
+/// The same frames drawn without and with the stroke cache, as revisions
+/// of one screen: every frame must be byte-identical.
+struct Pair {
+    /// Without the cache, then with it.
+    renderers: [GraphicalRenderer; 2],
+    gates: Vec<ControllerGate>,
+    frames: usize,
+}
+
+impl Pair {
+    fn new() -> Self {
+        let mut cached = renderer();
+        cached.set_stroke_cache(MAX_STROKE_CACHE_AREAS);
+        Pair {
+            renderers: [renderer(), cached],
+            gates: Vec::new(),
+            frames: 0,
+        }
+    }
+
+    fn draw(&mut self, document: Document) {
+        if self.gates.is_empty() {
+            for _ in 0..2 {
+                self.gates.push(ControllerGate::new(document.clone()).unwrap());
+            }
+        } else {
+            for gate in &mut self.gates {
+                gate.replace_document(document.clone());
+            }
+        }
+        for (renderer, gate) in self.renderers.iter_mut().zip(&mut self.gates) {
+            let token = renderer.draw(gate, &Labels::english()).unwrap();
+            gate.presented(token).unwrap();
+        }
+        self.frames += 1;
+        let [plain, cached] = &self.renderers;
+        assert!(
+            plain.pixels() == cached.pixels(),
+            "frame {} differs from a full repaint",
+            self.frames
+        );
+    }
+
+    fn key(&mut self, key: RasterKey) {
+        for gate in &mut self.gates {
+            gate.handle(key.clone()).unwrap();
+        }
+    }
+
+    /// Change both renderers alike.
+    fn each(&mut self, change: impl Fn(&mut GraphicalRenderer)) {
+        for renderer in &mut self.renderers {
+            change(renderer);
+        }
+    }
+
+    fn cached(&self) -> &GraphicalRenderer {
+        &self.renderers[1]
+    }
+
+    fn stats(&self) -> (u64, u64) {
+        let stats = self.cached().stroke_cache_stats();
+        (stats.hits, stats.misses)
+    }
+
+    /// The drawing area's place on the canvas.
+    fn area(&self) -> (i32, i32, i32, i32) {
+        self.cached().targets().drawings()[0].area
+    }
+}
+
+#[test]
+fn appended_and_growing_strokes_start_from_the_kept_pixels() {
+    let mut pair = Pair::new();
+    let (a, b, c) = (line(0.1, 30), line(0.4, 9), line(0.7, 2));
+    let grown = |stroke: &Stroke, points: usize| line(stroke.points[0].y, points);
+    // One stroke: nothing earlier to keep.
+    pair.draw(pad(vec![a.clone()], 0));
+    assert_eq!(pair.stats(), (0, 0));
+    // A second stroke: the first is painted and kept.
+    pair.draw(pad(vec![a.clone(), b.clone()], 0));
+    assert_eq!(pair.stats(), (0, 1));
+    assert_eq!(pair.cached().strokes.areas(), 1);
+    // The stroke being drawn grows: only it is painted.
+    pair.draw(pad(vec![a.clone(), grown(&b, 20)], 0));
+    pair.draw(pad(vec![a.clone(), grown(&b, 30)], 0));
+    assert_eq!(pair.stats(), (2, 1));
+    // A stroke appended: the kept pixels, then the finished stroke, kept
+    // in turn, then the new one.
+    pair.draw(pad(vec![a.clone(), grown(&b, 30), c.clone()], 0));
+    pair.draw(pad(vec![a.clone(), grown(&b, 30), grown(&c, 12)], 0));
+    // Two at once.
+    let d = line(0.9, 5);
+    pair.draw(pad(vec![a, grown(&b, 30), grown(&c, 12), d.clone(), d], 0));
+    assert_eq!(pair.stats(), (5, 1));
+}
+
+#[test]
+fn a_changed_earlier_stroke_paints_the_area_whole() {
+    let mut pair = Pair::new();
+    let (a, b, c) = (line(0.1, 30), line(0.4, 9), line(0.7, 6));
+    pair.draw(pad(vec![a.clone(), b.clone()], 0));
+    assert_eq!(pair.stats(), (0, 1));
+    // The first stroke's last point a little wider: a miss.
+    let mut changed = a.clone();
+    changed.points.last_mut().unwrap().width = 0.5;
+    pair.draw(pad(vec![changed.clone(), b.clone()], 0));
+    assert_eq!(pair.stats(), (0, 2));
+    // The same, then another stroke: hits.
+    pair.draw(pad(vec![changed.clone(), b.clone()], 0));
+    pair.draw(pad(vec![changed.clone(), b.clone(), c.clone()], 0));
+    assert_eq!(pair.stats(), (2, 2));
+    // Undone: fewer strokes than kept, a miss.
+    pair.draw(pad(vec![changed.clone(), b.clone()], 0));
+    assert_eq!(pair.stats(), (2, 3));
+    // The earlier strokes swapped: a miss.
+    pair.draw(pad(vec![b.clone(), changed.clone(), c], 0));
+    assert_eq!(pair.stats(), (2, 4));
+    // One stroke left: nothing kept, and the area's pixels are dropped.
+    pair.draw(pad(vec![changed], 0));
+    assert_eq!(pair.stats(), (2, 4));
+    assert_eq!(pair.cached().strokes.areas(), 0);
+    pair.draw(pad(vec![a, b], 0));
+    assert_eq!(pair.stats(), (2, 5));
+}
+
+#[test]
+fn a_new_theme_or_scale_paints_the_area_whole() {
+    let mut pair = Pair::new();
+    let strokes = vec![line(0.1, 30), line(0.4, 9)];
+    pair.draw(pad(strokes.clone(), 0));
+    pair.draw(pad(strokes.clone(), 0));
+    assert_eq!(pair.stats(), (1, 1));
+    // Another ink and surface.
+    let dark = Scheme::dark().accessible();
+    pair.each(|renderer| renderer.look.scheme = dark);
+    pair.draw(pad(strokes.clone(), 0));
+    pair.draw(pad(strokes.clone(), 0));
+    assert_eq!(pair.stats(), (2, 2));
+    // Wider lines in a larger area.
+    let scale = Scale::for_display(WIDTH, HEIGHT, Some((169, 127)));
+    assert_eq!(scale.factor(), 1.25);
+    pair.each(|renderer| {
+        renderer.look.metrics = Metrics::new(&renderer.engine, scale);
+    });
+    pair.draw(pad(strokes.clone(), 0));
+    pair.draw(pad(strokes, 0));
+    assert_eq!(pair.stats(), (3, 3));
+}
+
+#[test]
+fn a_moved_or_scrolled_area_is_painted_whole() {
+    let mut pair = Pair::new();
+    let strokes = vec![line(0.1, 30), line(0.4, 9)];
+    pair.draw(pad(strokes.clone(), 0));
+    pair.draw(pad(strokes.clone(), 0));
+    assert_eq!(pair.stats(), (1, 1));
+    // A paragraph before it moves it down.
+    let before = pair.area();
+    pair.draw(pad(strokes.clone(), 1));
+    assert!(pair.area().1 > before.1);
+    pair.draw(pad(strokes.clone(), 1));
+    assert_eq!(pair.stats(), (2, 2));
+    // Partly below the content area, then scrolled one line.
+    pair.draw(pad(strokes.clone(), 14));
+    let before = pair.area();
+    pair.key(RasterKey::LineDown);
+    pair.draw(pad(strokes.clone(), 14));
+    assert!(pair.area().1 < before.1, "{before:?}");
+    pair.draw(pad(strokes, 14));
+    assert_eq!(pair.stats(), (3, 4));
+}
+
+#[test]
+fn the_cache_is_off_by_default_and_a_new_screen_drops_it() {
+    let strokes = vec![line(0.1, 30), line(0.4, 9)];
+    let mut plain = renderer();
+    drawn(&mut plain, pad(strokes.clone(), 0));
+    drawn(&mut plain, pad(strokes.clone(), 0));
+    assert_eq!(plain.stroke_cache_stats(), StrokeCacheStats::default());
+    assert_eq!(plain.strokes.areas(), 0);
+    let mut pair = Pair::new();
+    pair.draw(pad(strokes.clone(), 0));
+    assert_eq!(pair.cached().strokes.areas(), 1);
+    // Another screen, without a drawing area: nothing kept.
+    let other = Document::new(
+        "other".into(),
+        "Other".into(),
+        Widget::Group {
+            id: "root".into(),
+            label: String::new(),
+            children: vec![Widget::Text {
+                id: "t".into(),
+                text: "No area".into(),
+            }],
+        },
+    )
+    .unwrap();
+    pair.draw(other);
+    assert_eq!(pair.cached().strokes.areas(), 0);
+    pair.draw(pad(strokes.clone(), 0));
+    pair.draw(pad(strokes, 0));
+    assert_eq!(pair.stats(), (1, 2));
+    // Turned off: what was kept is freed.
+    pair.each(|renderer| renderer.set_stroke_cache(0));
+    assert_eq!(pair.cached().strokes.areas(), 0);
+}
+
+#[cfg(feature = "private")]
+#[test]
+fn a_private_frame_drops_the_kept_pixels() {
+    use manyui_core::{Choice, OnScreen, PrivateView};
+
+    let mut pair = Pair::new();
+    let strokes = vec![line(0.1, 30), line(0.4, 9)];
+    pair.draw(pad(strokes.clone(), 0));
+    pair.draw(pad(strokes.clone(), 0));
+    assert_eq!(pair.stats(), (1, 1));
+    // A private notice of the same screen, drawn by the cached renderer.
+    let document = Document::new(
+        "pen".into(),
+        "Pen".into(),
+        Widget::Group {
+            id: "root".into(),
+            label: String::new(),
+            children: vec![
+                Widget::Slot {
+                    id: "line-0".into(),
+                },
+                Widget::Choice(Choice {
+                    id: "ack".into(),
+                    label: "Noted".into(),
+                    enabled: true,
+                }),
+            ],
+        },
+    )
+    .unwrap()
+    .with_action("ack")
+    .unwrap();
+    let slots = vec![("line-0".to_owned(), OnScreen::text("abcd-1234".into()))];
+    let view = PrivateView::new(document, slots).unwrap();
+    let mut gate = ControllerGate::new(view.document().clone()).unwrap();
+    let mut frame = PrivateFrame::new(WIDTH, HEIGHT).unwrap();
+    let renderer = &mut pair.renderers[1];
+    let token = renderer
+        .draw_private(&mut gate, &view, &Labels::english(), &mut frame)
+        .unwrap();
+    gate.presented(token).unwrap();
+    assert_eq!(renderer.strokes.areas(), 0);
+    // The next public frame paints the area whole, as a full repaint.
+    pair.draw(pad(strokes, 0));
+    assert_eq!(pair.stats(), (1, 2));
+}
