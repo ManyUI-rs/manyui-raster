@@ -360,6 +360,12 @@ fn the_hosts_focus_opens_a_new_screen_at_the_top_then_is_followed() {
 /// How many radio rings with a dot `document` draws with the list's
 /// cursor on `item-0` and the focus in `zone`.
 fn dots(document: &Document, zone: controller::Zone) -> usize {
+    dots_of(document, zone, false)
+}
+
+/// [`dots`], with the cursor moved there by a revision and not yet
+/// acknowledged when `moved` (KG-08d).
+fn dots_of(document: &Document, zone: controller::Zone, moved: bool) -> usize {
     let mut engine = TextEngine::new(Fonts::noto_sans().unwrap());
     let look = Look {
         metrics: Metrics::new(&engine, Scale::ONE),
@@ -373,6 +379,7 @@ fn dots(document: &Document, zone: controller::Zone) -> usize {
         zone,
         entry: None,
         scrolls: &[],
+        cursor_moved: moved,
     };
     let plan = layout::plan(
         &mut engine,
@@ -401,6 +408,11 @@ fn the_radio_dot_marks_the_cursor_wherever_enter_or_ok_acts_on_it() {
     assert_eq!(dots(&options, Zone::Entry(0)), 1);
     assert_eq!(dots(&options, Zone::Back), 0);
     assert_eq!(dots(&options, Zone::Collection(0)), 0);
+    // A cursor a revision moved is not what Enter or OK takes until a
+    // press confirms it (KG-08d): no dot anywhere until then.
+    for zone in [Zone::Choices, Zone::Ok, Zone::Entry(0)] {
+        assert_eq!(dots_of(&options, zone, true), 0, "{zone:?}");
+    }
     // Four trailing actions are radio rows, never buttons (MUI-051), and
     // act only from the list: no dot anywhere else.
     let rows = actions(disks(4), &["item-0", "item-1", "item-2", "item-3"])
@@ -489,6 +501,138 @@ fn ok_never_acts_on_an_action_row() {
     );
     present(&mut renderer, &mut gate);
     assert_eq!(gate.page().unwrap().offset, 0);
+}
+
+/// A line's commands, actions drawn as rows (MUI-051), as in the PackML
+/// example: `enabled` names those the state lets run.
+fn commands(enabled: &[&str]) -> Document {
+    let ids = ["start", "stop", "reset", "clear", "abort"];
+    let mut children = vec![Widget::Text {
+        id: "state".into(),
+        text: "État de la ligne".into(),
+    }];
+    children.extend(ids.iter().map(|id| {
+        Widget::Choice(Choice {
+            id: (*id).into(),
+            label: (*id).into(),
+            enabled: enabled.contains(id),
+        })
+    }));
+    actions(screen("commands", children, vec![]), &ids)
+}
+
+fn cursor_selected(renderer: &GraphicalRenderer, id: &str) -> Option<bool> {
+    let key = format!("choice:{id}");
+    renderer.accessibility().get(&key).unwrap().selected
+}
+
+#[test]
+fn enter_on_a_cursor_a_revision_moved_only_confirms_it_then_acts() {
+    let mut renderer = renderer(Style::light());
+    // Aborted: Clear is the only command that can run, and the cursor.
+    let aborted = commands(&["clear"]);
+    assert!(layout::buttons(&aborted).is_empty());
+    let mut gate = shown(&mut renderer, aborted);
+    assert_eq!(gate.focused_choice(), Some("clear"));
+    assert!(selects(gate.handle(RasterKey::Activate), "clear"));
+    // Clearing: Clear can no longer run, and the cursor moves by itself to
+    // Abort, on screen. Nothing acts before that frame is presented.
+    gate.replace_document(commands(&["abort"]));
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Err(GateError::NotOnScreen)
+    );
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), Some("abort"));
+    assert!(renderer.targets().rect(Target::Row(4)).is_some());
+    // Not yet what Enter takes: no dot, not selected (one predicate).
+    assert_eq!(cursor_selected(&renderer, "abort"), Some(false));
+    assert!(gate.page().unwrap().cursor_unseen);
+    // The second Enter only confirms where the cursor went: no intent.
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
+    present(&mut renderer, &mut gate);
+    assert_eq!(cursor_selected(&renderer, "abort"), Some(true));
+    assert!(!gate.page().unwrap().cursor_unseen);
+    // The third acts.
+    assert!(selects(gate.handle(RasterKey::Activate), "abort"));
+}
+
+#[test]
+fn the_persons_own_navigation_acknowledges_a_moved_cursor() {
+    let keys = [
+        (RasterKey::Next, "abort"),
+        (RasterKey::Top, "stop"),
+        (RasterKey::PageDown, "stop"),
+        (RasterKey::Point(Target::Row(1)), "stop"),
+    ];
+    for (key, id) in keys {
+        let mut renderer = renderer(Style::light());
+        let mut gate = shown(&mut renderer, commands(&["clear"]));
+        assert!(selects(gate.handle(RasterKey::Activate), "clear"));
+        // Stop and Abort can run: the cursor moves by itself to Stop.
+        gate.replace_document(commands(&["stop", "abort"]));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("stop"));
+        assert_eq!(cursor_selected(&renderer, "stop"), Some(false));
+        // A key of the person's, moving the cursor or not, acknowledges it.
+        assert_eq!(gate.handle(key.clone()), Ok(RasterOutcome::Continue));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some(id));
+        assert_eq!(cursor_selected(&renderer, id), Some(true), "{key:?}");
+        // So the next Enter acts at once.
+        assert!(selects(gate.handle(RasterKey::Activate), id), "{key:?}");
+    }
+}
+
+#[test]
+fn a_host_acting_on_enter_itself_reveals_the_cursor_first() {
+    // In view: the host may act at once, and there is nothing to reveal.
+    let mut renderer = renderer(Style::light());
+    let mut gate = ControllerGate::new_focused(disks(30), Some("item-0")).unwrap();
+    present(&mut renderer, &mut gate);
+    assert!(gate.can_act_on_choice());
+    assert!(!gate.reveal_focused_choice());
+    assert!(gate.can_act_on_choice());
+    // Installer's disk screen: the default disk is below the fold of a
+    // screen opened at the top.
+    let mut renderer = self::renderer(Style::light());
+    let mut gate = below_the_fold(&mut renderer, disks(30));
+    assert!(gate.can_act());
+    assert!(!gate.can_act_on_choice());
+    // The press only reveals it; the host consumes the key.
+    assert!(gate.reveal_focused_choice());
+    assert!(!gate.can_act_on_choice());
+    assert!(!gate.reveal_focused_choice());
+    present(&mut renderer, &mut gate);
+    assert!(gate.page().unwrap().offset > 0);
+    assert!(renderer.targets().rect(Target::Row(29)).is_some());
+    // Seen: the next press acts on the host's selection.
+    assert!(gate.can_act_on_choice());
+    assert_eq!(gate.focused_choice(), Some("item-29"));
+}
+
+#[test]
+fn a_host_acting_on_enter_itself_does_not_act_on_a_cursor_a_revision_moved() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, commands(&["clear"]));
+    assert!(gate.can_act_on_choice());
+    gate.replace_document(commands(&["abort"]));
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), Some("abort"));
+    assert!(gate.can_act());
+    assert!(!gate.can_act_on_choice());
+    assert!(gate.reveal_focused_choice());
+    present(&mut renderer, &mut gate);
+    assert!(gate.can_act_on_choice());
+    // The host's own focus is its session's choice, which applies the
+    // same rule to its own moves (KG-08c).
+    gate.replace_document_focused(commands(&["stop", "abort"]), Some("stop"))
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert!(gate.can_act_on_choice());
 }
 
 /// Marks every listed choice as an action (MUI-051).

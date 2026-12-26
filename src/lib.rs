@@ -125,6 +125,11 @@
 //! [`ControllerGate::presented`] only when the platform reports that very
 //! frame on screen. Keys act only on the frame on screen.
 //!
+//! Enter and OK act on the list's cursor only once the person has seen it:
+//! a first press on a cursor the frame on screen did not draw whole in
+//! view, or one a revision moved by itself, only shows it (KG-08a,
+//! KG-08d). A host that acts on Enter itself asks [`HostActivation`].
+//!
 //! # The canvas and damage
 //!
 //! The renderer draws into its own public XRGB8888 canvas
@@ -236,6 +241,59 @@ use text::TextEngine;
 
 /// The gate of the graphical renderer.
 pub type ControllerGate = manyui_gate::ControllerGate<RasterController>;
+
+/// For a host that acts on Enter or OK itself (KG-08c).
+///
+/// A host that sends Enter and OK to [`ControllerGate::handle`] needs
+/// none of this: the controller shows the list's cursor before acting on
+/// it (KG-08a, KG-08d). A host whose own session owns the selection (it
+/// makes the gate with [`ControllerGate::new_focused`], replaces documents
+/// with [`ControllerGate::replace_document_focused`], and acts on Enter, or
+/// on a click on OK, without the gate) asks the gate whether the person
+/// has seen the cursor first, since a new screen opens at the top (KG-01)
+/// and its default choice may be below the fold:
+///
+/// ```ignore
+/// if gate.can_act_on_choice() && gate.focused_choice() == selection {
+///     // Act on the selection, as before.
+/// } else {
+///     // Consume the key and act on nothing. When this returns true, the
+///     // next frame shows the cursor; once it is presented, the next
+///     // press acts.
+///     gate.reveal_focused_choice();
+/// }
+/// ```
+///
+/// Both read the frame on screen ([`ControllerGate::page`] and its
+/// [`RasterPage::cursor_unseen`]), so they are never stale: a new
+/// document closes the gate until its own frame is presented.
+pub trait HostActivation {
+    /// [`ControllerGate::can_act`], and the frame on screen drew the
+    /// list's cursor whole in view, where no revision moved it by itself
+    /// since the person last looked at it (KG-08a, KG-08d). While it is
+    /// false, the host must not act on its selection.
+    fn can_act_on_choice(&self) -> bool;
+
+    /// Show the list's cursor: the next frame scrolls it whole into view
+    /// and acknowledges a cursor a revision moved, as
+    /// [`RasterKey::ShowCursor`] through the gate. Returns whether
+    /// anything changed: `false` when the gate cannot act (no frame on
+    /// screen, or a key accepted since the last one) or the cursor is
+    /// already seen. It never acts: the host consumes the key, and acts on
+    /// a later press, once [`Self::can_act_on_choice`] is true.
+    fn reveal_focused_choice(&mut self) -> bool;
+}
+
+impl HostActivation for ControllerGate {
+    fn can_act_on_choice(&self) -> bool {
+        self.can_act() && !self.page().is_some_and(|page| page.cursor_unseen)
+    }
+
+    fn reveal_focused_choice(&mut self) -> bool {
+        let unseen = self.page().is_some_and(|page| page.cursor_unseen);
+        self.can_act() && unseen && self.handle(RasterKey::ShowCursor).is_ok()
+    }
+}
 
 /// Why a frame was not drawn. Never contains screen text. On every error
 /// the canvas is unchanged.
@@ -511,6 +569,7 @@ impl GraphicalRenderer {
                         selected: manyui_gate::Controller::focused_choice(controller)
                             .map(str::to_owned),
                         zone: controller.zone(),
+                        cursor_moved: controller.cursor_moved(),
                         canvas: (self.canvas.width(), self.canvas.height()),
                         product: self.look.product.as_deref().filter(|p| !p.is_empty()),
                     });
@@ -740,6 +799,7 @@ impl GraphicalRenderer {
                 zone: controller.zone(),
                 entry: controller.focused_entry(),
                 scrolls: controller.entry_scrolls(),
+                cursor_moved: controller.cursor_moved(),
             },
             size,
         )?;
@@ -766,12 +826,6 @@ impl GraphicalRenderer {
                 }
             }
         }
-        let page = RasterPage {
-            offset,
-            max_offset,
-            visible,
-            line: self.look.metrics.body_line.height as u32,
-        };
         // Drawn whole and in view: only then may the focused row or tile be
         // activated (MUI-029).
         let in_view = plan.item_focus.is_some_and(|(top, bottom)| {
@@ -782,6 +836,13 @@ impl GraphicalRenderer {
         let cursor_hidden = plan
             .cursor_row
             .is_some_and(|(top, bottom)| top < offset as i32 || bottom > (offset + visible) as i32);
+        let page = RasterPage {
+            offset,
+            max_offset,
+            visible,
+            line: self.look.metrics.body_line.height as u32,
+            cursor_unseen: cursor_hidden || controller.cursor_moved(),
+        };
         if let Some(row) = plan.row_height.filter(|row| *row > 0) {
             controller.set_page_rows(u64::from(visible / row as u32));
         }

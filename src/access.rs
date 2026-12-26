@@ -265,6 +265,9 @@ pub(crate) struct Frame<'a> {
     pub selected: Option<String>,
     /// The zone with the focus: whether Enter or OK acts on the cursor.
     pub zone: Zone,
+    /// A revision moved the cursor and no key of the person's has
+    /// acknowledged it: Enter or OK does not act on it yet (KG-08d).
+    pub cursor_moved: bool,
     pub canvas: (u32, u32),
     /// The product name in the header, if drawn.
     pub product: Option<&'a str>,
@@ -652,8 +655,10 @@ impl TreeBuilder<'_, '_> {
         if !button {
             // As drawn: the list's cursor is selected whenever Enter or OK
             // would act on it, so that a list nothing acts on from where the
-            // focus is announces no option as chosen.
-            let marked = picks_cursor(self.frame.document, self.frame.zone, id);
+            // focus is announces no option as chosen, nor a cursor a
+            // revision moved before a press confirms it (KG-08d).
+            let frame = self.frame;
+            let marked = picks_cursor(frame.document, frame.zone, id, frame.cursor_moved);
             node.selected = Some(marked && self.frame.selected.as_deref() == Some(id));
             node.position = index.map(|i| (i + 1, self.choices.len()));
         }
