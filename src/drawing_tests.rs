@@ -188,7 +188,8 @@ impl Pair {
     fn draw(&mut self, document: Document) {
         if self.gates.is_empty() {
             for _ in 0..2 {
-                self.gates.push(ControllerGate::new(document.clone()).unwrap());
+                self.gates
+                    .push(ControllerGate::new(document.clone()).unwrap());
             }
         } else {
             for gate in &mut self.gates {
