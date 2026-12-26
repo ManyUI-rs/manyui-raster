@@ -526,7 +526,9 @@ impl TextEngine {
             base: self.base,
             literal: false,
             breaks: true,
-            placeholders: false,
+            // No console placeholders or escapes: the raster renderer has
+            // its own `MissingGlyphs`.
+            ..bidi::Field::default()
         };
         let prepared = bidi::prepare(text, field);
         let mut lines = Vec::new();
@@ -572,7 +574,9 @@ impl TextEngine {
             base: self.base,
             literal,
             breaks: false,
-            placeholders: false,
+            // No console placeholders or escapes: the raster renderer has
+            // its own `MissingGlyphs`.
+            ..bidi::Field::default()
         };
         // The value as drawn, and where each caret position starts in it.
         let mut shown = String::with_capacity(text.len() + 8);
