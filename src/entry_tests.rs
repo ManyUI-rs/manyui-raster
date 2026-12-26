@@ -264,7 +264,10 @@ fn through_the_gate_typing_is_taken_and_enter_waits_for_the_answers() {
     let mut gate = shown(&mut renderer, form(1, "ab"));
     // Two edits before the next frame: both taken, as navigation, and
     // Enter is held rather than refused as an unseen focus.
-    assert!(matches!(gate.handle(insert("c")), Ok(RasterOutcome::Entry(_))));
+    assert!(matches!(
+        gate.handle(insert("c")),
+        Ok(RasterOutcome::Entry(_))
+    ));
     assert!(matches!(
         gate.handle(insert("d")),
         Ok(RasterOutcome::Entry(_))
@@ -482,7 +485,11 @@ fn long_form(revision: u64, value: &str) -> Document {
 /// Whether the entry `host` was drawn scrolled away in the frame on
 /// screen.
 fn entry_offscreen(renderer: &GraphicalRenderer) -> bool {
-    renderer.accessibility().get("widget:host").unwrap().offscreen
+    renderer
+        .accessibility()
+        .get("widget:host")
+        .unwrap()
+        .offscreen
 }
 
 #[test]
@@ -499,7 +506,10 @@ fn a_new_screen_opens_at_the_top_and_the_first_edit_reveals_its_entry() {
     assert_eq!(renderer.accessibility().focus().unwrap().key, "widget:host");
     // The first character typed scrolls the entry into view, with the
     // host's answer.
-    assert!(matches!(gate.handle(insert("c")), Ok(RasterOutcome::Entry(_))));
+    assert!(matches!(
+        gate.handle(insert("c")),
+        Ok(RasterOutcome::Entry(_))
+    ));
     gate.replace_document(long_form(2, "abc"));
     present(&mut renderer, &mut gate);
     assert!(gate.page().unwrap().offset > 0);

@@ -350,7 +350,8 @@ fn the_hosts_focus_opens_a_new_screen_at_the_top_then_is_followed() {
     assert_eq!(gate.focused_choice(), Some("item-29"));
     // The host moves its focus on the screen drawn, after its key: the
     // focus is scrolled into view.
-    gate.replace_document_focused(disks(30), Some("item-28")).unwrap();
+    gate.replace_document_focused(disks(30), Some("item-28"))
+        .unwrap();
     let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
     gate.presented(token).unwrap();
     assert!(gate.page().unwrap().offset > first.max_offset / 2);
@@ -441,7 +442,10 @@ fn enter_on_a_cursor_below_the_fold_reveals_it_then_acts() {
         let mut renderer = renderer(Style::light());
         let mut gate = below_the_fold(&mut renderer, document);
         // The first Enter only scrolls the cursor into view: no intent.
-        assert_eq!(gate.handle(RasterKey::Activate), Ok(RasterOutcome::Continue));
+        assert_eq!(
+            gate.handle(RasterKey::Activate),
+            Ok(RasterOutcome::Continue)
+        );
         present(&mut renderer, &mut gate);
         assert!(gate.page().unwrap().offset > 0);
         let row = renderer.targets().rect(Target::Row(29)).unwrap();
@@ -459,7 +463,10 @@ fn ok_on_an_option_below_the_fold_reveals_it_then_acts() {
     present(&mut renderer, &mut gate);
     // OK is pinned: focusing it scrolls nothing.
     assert_eq!(gate.page().unwrap().offset, 0);
-    assert_eq!(gate.handle(RasterKey::Activate), Ok(RasterOutcome::Continue));
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
     present(&mut renderer, &mut gate);
     assert!(gate.page().unwrap().offset > 0);
     assert!(renderer.targets().rect(Target::Row(29)).is_some());
@@ -476,7 +483,10 @@ fn ok_never_acts_on_an_action_row() {
     gate.handle(RasterKey::NextZone).unwrap();
     present(&mut renderer, &mut gate);
     // Commands act only from their list: OK neither acts nor scrolls.
-    assert_eq!(gate.handle(RasterKey::Activate), Ok(RasterOutcome::Continue));
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
     present(&mut renderer, &mut gate);
     assert_eq!(gate.page().unwrap().offset, 0);
 }
