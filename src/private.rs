@@ -169,6 +169,10 @@ impl GraphicalRenderer {
         labels: &Labels<'_>,
         frame: &mut PrivateFrame,
     ) -> Result<FrameToken, DrawError> {
+        // Nothing of a private frame is kept, and the public pixels kept
+        // are dropped (MUI-050, MUI-055): the next public frame paints its
+        // drawing areas whole.
+        self.strokes.clear();
         if gate.document() != view.document() {
             return Err(DrawError::ViewMismatch);
         }
@@ -207,7 +211,7 @@ impl GraphicalRenderer {
                 // From here on the frame no longer holds the pending one.
                 draft.before_writing();
                 let canvas = &mut frame.canvas;
-                paint_plan(canvas, &mut self.engine, &self.look, &plan, page);
+                paint_plan(canvas, &mut self.engine, &self.look, &plan, page, None);
                 let content = content_clip(canvas, &plan);
                 let dy = content_dy(&plan, page);
                 let full = canvas.full();
@@ -482,7 +486,7 @@ fn paint_block(
                     size: m.body,
                     colour: look.scheme.text,
                 };
-                paint_op(canvas, engine, look, &op, 0, clip);
+                paint_op(canvas, engine, look, &op, 0, clip, None);
             }
         }
         _ => {}

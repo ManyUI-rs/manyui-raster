@@ -84,6 +84,15 @@
 //! frame. The renderer keeps no stroke. [`Targets::drawings`] gives where
 //! each area was drawn, so that a host turns pen positions over the frame
 //! on screen into the area's own coordinates ([`DrawingArea::locate`]).
+//!
+//! A host showing a new document on each pen frame turns the stroke cache
+//! on ([`GraphicalRenderer::set_stroke_cache`]): the renderer then keeps,
+//! per drawing area, the pixels of the strokes already drawn, all but the
+//! last, and a frame whose earlier strokes are unchanged paints only the
+//! last one, the stroke being drawn, instead of every stroke again. Its
+//! pixels are byte-identical to a full repaint. The cache keeps pixels and
+//! a keyed fingerprint of the strokes they hold, never the strokes, and
+//! never anything of a private frame.
 
 //! # Instruments (MUI-056)
 //!
@@ -188,7 +197,7 @@ pub use controller::{
     wheel_keys, Clicks, RasterController, RasterKey, RasterOutcome, RasterPage, Target, Targets,
     DOUBLE_CLICK_MS, WHEEL_LINES,
 };
-pub use drawing::DrawingArea;
+pub use drawing::{DrawingArea, StrokeCacheStats, MAX_STROKE_CACHE_AREAS};
 pub use font::{
     FontError, FontNotice, Fonts, Weight, FONT_NOTICES, NOTO_SANS_ARABIC_NOTICE,
     NOTO_SANS_ARABIC_VERSION, NOTO_SANS_HEBREW_NOTICE, NOTO_SANS_HEBREW_VERSION, NOTO_SANS_NOTICE,
@@ -404,6 +413,9 @@ pub struct GraphicalRenderer {
     targets: Targets,
     access: AccessTree,
     cursor: Option<Cursor>,
+    /// The pixels of the strokes already drawn, per drawing area: off
+    /// until [`Self::set_stroke_cache`].
+    strokes: drawing::StrokeCache,
 }
 
 impl GraphicalRenderer {
@@ -464,6 +476,7 @@ impl GraphicalRenderer {
             targets: Targets::default(),
             access: AccessTree::default(),
             cursor: None,
+            strokes: drawing::StrokeCache::default(),
         })
     }
 
@@ -502,6 +515,32 @@ impl GraphicalRenderer {
     /// The scheme drawn with, after the contrast check.
     pub fn scheme(&self) -> Scheme {
         self.look.scheme
+    }
+
+    /// Keep, for up to `areas` drawing areas ([`MAX_STROKE_CACHE_AREAS`]
+    /// at most), the pixels of the strokes already drawn, so that a public
+    /// frame whose earlier strokes are unchanged paints only the last one,
+    /// the stroke being drawn (MUI-055). 0, the default, keeps none. What
+    /// was kept is dropped. Off or on, every frame is byte-identical.
+    ///
+    /// For a host that shows a new document on each pen frame, with the
+    /// strokes growing: without the cache, every frame paints every stroke
+    /// again. An area's kept pixels are used only when its ID, place, clip
+    /// and scroll, its widths and ink, the colour under its strokes and
+    /// each earlier stroke, compared by a keyed 128-bit fingerprint, are
+    /// those they were painted with; a new screen and a private draw drop
+    /// them all, and an area a frame does not paint is dropped after it.
+    /// Each area kept takes 4 bytes per pixel of its visible part: after
+    /// each frame, all of them together at most as much as the canvas.
+    pub fn set_stroke_cache(&mut self, areas: usize) {
+        self.strokes.set_limit(areas);
+    }
+
+    /// How often public frames started drawing areas from their kept
+    /// pixels, and how often they painted them whole: a diagnostic of
+    /// [`Self::set_stroke_cache`].
+    pub fn stroke_cache_stats(&self) -> StrokeCacheStats {
+        self.strokes.stats()
     }
 
     /// The canvas size: width, height.
@@ -563,7 +602,16 @@ impl GraphicalRenderer {
                 |draft| -> Result<(RasterPage, (Targets, AccessTree)), DrawError> {
                     let document = draft.document();
                     let (plan, page) = self.lay_out(draft.controller(), labels, document, &[])?;
-                    paint_plan(&mut self.scratch, &mut self.engine, &self.look, &plan, page);
+                    self.strokes.begin(document.screen_id());
+                    paint_plan(
+                        &mut self.scratch,
+                        &mut self.engine,
+                        &self.look,
+                        &plan,
+                        page,
+                        Some(&mut self.strokes),
+                    );
+                    self.strokes.end();
                     let targets = self.targets_of(document, &plan, page);
                     let controller = draft.controller();
                     let access = access::build(&access::Frame {
@@ -873,19 +921,22 @@ fn from_gate(failure: DrawFailure<DrawError>) -> DrawError {
 
 /// Paint `plan` on `canvas`, whole: the background, the scrolling
 /// content, its scroll bar, then the fixed parts. Slots are left empty.
+/// Drawing areas start from the pixels `cache` kept, when it has them; a
+/// private draw passes none.
 fn paint_plan(
     canvas: &mut Canvas,
     engine: &mut TextEngine,
     look: &Look,
     plan: &layout::Plan,
     page: RasterPage,
+    mut cache: Option<&mut drawing::StrokeCache>,
 ) {
     let scheme = look.scheme;
     canvas.clear(scheme.background);
     let content = content_clip(canvas, plan);
     let dy = content_dy(plan, page);
     for op in &plan.content {
-        paint_op(canvas, engine, look, op, dy, content);
+        paint_op(canvas, engine, look, op, dy, content, cache.as_deref_mut());
     }
     // A scroll bar when the content does not fit.
     if page.max_offset > 0 {
@@ -915,7 +966,7 @@ fn paint_plan(
     }
     let full = canvas.full();
     for op in &plan.fixed {
-        paint_op(canvas, engine, look, op, 0, full);
+        paint_op(canvas, engine, look, op, 0, full, None);
     }
 }
 
@@ -941,6 +992,7 @@ fn paint_op(
     op: &Op,
     dy: i32,
     clip: Clip,
+    cache: Option<&mut drawing::StrokeCache>,
 ) {
     match op {
         // Painted by the private draw only, from the slot's content.
@@ -952,7 +1004,7 @@ fn paint_op(
                 ..clip
             };
             if inside.x0 < inside.x1 {
-                paint_op(canvas, engine, look, op, dy, inside);
+                paint_op(canvas, engine, look, op, dy, inside, cache);
             }
         }
         Op::Logo { x, y } => {
@@ -992,6 +1044,7 @@ fn paint_op(
             strokes,
             widths,
             ink,
+            id,
         } => {
             let y = y + dy;
             let inside = Clip {
@@ -1003,10 +1056,15 @@ fn paint_op(
             if inside.x0 >= inside.x1 || inside.y0 >= inside.y1 {
                 return;
             }
-            let area = (*x as f32, y as f32, *w as f32, *h as f32);
-            for stroke in strokes {
-                let discs = drawing::discs(&stroke.points, area, *widths);
-                canvas.fill_path(&drawing::outline(&discs), *ink, inside);
+            let pen = drawing::Pen {
+                area: (*x, y, *w, *h),
+                inside,
+                widths: *widths,
+                ink: *ink,
+            };
+            match (id, cache) {
+                (Some(id), Some(cache)) => cache.paint(canvas, id, pen, strokes),
+                _ => pen.paint(canvas, strokes),
             }
         }
         Op::Text {
