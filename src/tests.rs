@@ -632,12 +632,85 @@ fn a_host_acting_on_enter_itself_does_not_act_on_a_cursor_a_revision_moved() {
     assert!(gate.reveal_focused_choice());
     present(&mut renderer, &mut gate);
     assert!(gate.can_act_on_choice());
-    // The host's own focus is its session's choice, which applies the
-    // same rule to its own moves (KG-08c).
-    gate.replace_document_focused(commands(&["stop", "abort"]), Some("stop"))
+    // The host's focus moved by the person's key is theirs (KG-08d).
+    let up = commands(&["stop", "abort"]);
+    gate.replace_document_focused_by(up, Some("stop"), FocusCause::Person)
         .unwrap();
     present(&mut renderer, &mut gate);
     assert!(gate.can_act_on_choice());
+}
+
+/// A host's gate on the commands, its session's selection on Stop,
+/// presented.
+fn hosted(renderer: &mut GraphicalRenderer) -> ControllerGate {
+    let document = commands(&["stop", "abort"]);
+    let mut gate = ControllerGate::new_focused(document, Some("stop")).unwrap();
+    present(renderer, &mut gate);
+    assert!(gate.can_act_on_choice());
+    gate
+}
+
+#[test]
+fn a_host_focus_a_revision_moved_is_confirmed_before_it_acts() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = hosted(&mut renderer);
+    // A revision makes Stop unavailable, and the host's session moves its
+    // selection to Abort.
+    let revised = commands(&["abort"]);
+    gate.replace_document_focused_by(revised, Some("abort"), FocusCause::Revision)
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), Some("abort"));
+    // No dot, not selected, not admitted for the host.
+    assert_eq!(cursor_selected(&renderer, "abort"), Some(false));
+    assert!(!gate.can_act_on_choice());
+    // Enter only confirms it; the next one acts.
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
+    present(&mut renderer, &mut gate);
+    assert_eq!(cursor_selected(&renderer, "abort"), Some(true));
+    assert!(gate.can_act_on_choice());
+    assert!(selects(gate.handle(RasterKey::Activate), "abort"));
+    // Without a cause, the same: a revision is the default.
+    let mut renderer = self::renderer(Style::light());
+    let mut gate = hosted(&mut renderer);
+    gate.replace_document_focused(commands(&["abort"]), Some("abort"))
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert!(!gate.can_act_on_choice());
+    assert!(gate.reveal_focused_choice());
+    present(&mut renderer, &mut gate);
+    assert!(gate.can_act_on_choice());
+}
+
+#[test]
+fn a_host_focus_the_persons_key_moved_acts_at_once() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = hosted(&mut renderer);
+    // The person's Down, which the host's session took.
+    let down = commands(&["stop", "abort"]);
+    gate.replace_document_focused_by(down, Some("abort"), FocusCause::Person)
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(cursor_selected(&renderer, "abort"), Some(true));
+    assert!(gate.can_act_on_choice());
+    assert!(selects(gate.handle(RasterKey::Activate), "abort"));
+}
+
+#[test]
+fn a_host_focus_a_revision_keeps_on_the_same_choice_has_not_moved() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = hosted(&mut renderer);
+    // A revision that keeps Stop, the host's selection, and enables Reset.
+    let revised = commands(&["stop", "reset", "abort"]);
+    gate.replace_document_focused_by(revised, Some("stop"), FocusCause::Revision)
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(cursor_selected(&renderer, "stop"), Some(true));
+    assert!(gate.can_act_on_choice());
+    assert!(selects(gate.handle(RasterKey::Activate), "stop"));
 }
 
 #[test]

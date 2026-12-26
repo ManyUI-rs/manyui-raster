@@ -89,7 +89,7 @@ use manyui_core::{
     CaretMove, Document, EntryIntent, ItemAction, ItemIntent, ListFocus, ListKey, Screen, Select,
     TextEdit, TileFocus, TileKey, Widget,
 };
-use manyui_gate::{Controller, FocusRefused, KeyKind, StaleScreen};
+use manyui_gate::{Controller, FocusCause, FocusRefused, KeyKind, StaleScreen};
 
 use crate::canvas::PixelRect;
 use crate::drawing::DrawingArea;
@@ -1333,14 +1333,35 @@ impl Controller for RasterController {
             .map(|choice| choice.id.as_str())
     }
 
+    /// The host's focus, as one the person chose:
+    /// [`Self::set_focused_choice_by`] with [`FocusCause::Person`], so that
+    /// it acknowledges a cursor a revision moved. The gate calls it only
+    /// for a new screen ([`manyui_gate::ControllerGate::new_focused`], or
+    /// another screen ID), where nothing moved.
     fn set_focused_choice(
         &mut self,
         document: &Document,
         id: Option<&str>,
     ) -> Result<(), FocusRefused> {
+        self.set_focused_choice_by(document, id, FocusCause::Person)
+    }
+
+    /// The host's focus on the screen on display, with why it changed
+    /// (KG-08d): [`FocusCause::Person`] acknowledges the cursor; any other
+    /// cause, [`FocusCause::Revision`] included, follows the rule of a new
+    /// revision: a focus on another choice than the cursor before is one
+    /// the person never chose, so Enter or OK only confirms it, and the
+    /// same choice keeps the cursor as it was.
+    fn set_focused_choice_by(
+        &mut self,
+        document: &Document,
+        id: Option<&str>,
+        cause: FocusCause,
+    ) -> Result<(), FocusRefused> {
         if document.screen_id() != self.screen.id {
             return Err(FocusRefused);
         }
+        let before = self.focused_choice().map(str::to_owned);
         let screen = document.choice_screen();
         let selected = match id {
             None => None,
@@ -1354,8 +1375,15 @@ impl Controller for RasterController {
         };
         self.screen = screen;
         self.selected = selected;
-        // The host's session owns the selection, and its own moves (KG-08c).
-        self.cursor_moved = false;
+        let after = self.focused_choice();
+        let moved = match cause {
+            FocusCause::Person => false,
+            // A revision, or a cause this version does not know: the safe
+            // side.
+            _ if after != before.as_deref() => after.is_some(),
+            _ => self.cursor_moved,
+        };
+        self.cursor_moved = moved;
         (self.ok, self.back) = chrome(document);
         if !self.has(self.zone) {
             self.zone = Zone::Choices;

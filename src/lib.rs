@@ -192,7 +192,7 @@ pub use font::{
 };
 pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
-pub use manyui_gate::{FrameToken, GateError};
+pub use manyui_gate::{FocusCause, FrameToken, GateError};
 #[cfg(feature = "private")]
 pub use private::{PrivateFrame, PrivatePixels};
 pub use style::{
@@ -263,6 +263,13 @@ pub type ControllerGate = manyui_gate::ControllerGate<RasterController>;
 ///     gate.reveal_focused_choice();
 /// }
 /// ```
+///
+/// With each new document the host says why its focus changed,
+/// [`ControllerGate::replace_document_focused_by`] with
+/// [`FocusCause::Person`] when the person's key moved it this turn, else
+/// [`FocusCause::Revision`] (what [`ControllerGate::replace_document_focused`]
+/// assumes): a focus a revision moved to another choice is not admitted
+/// until a press confirms it (KG-08d).
 ///
 /// Both read the frame on screen ([`ControllerGate::page`] and its
 /// [`RasterPage::cursor_unseen`]), so they are never stale: a new
