@@ -11,7 +11,10 @@
 //!
 //! Then, for each paragraph:
 //! - UAX #9 (`unicode-bidi`) gives each character its level, on a
-//!   left-to-right line (mirroring the layout is UT-20, a later stage);
+//!   left-to-right paragraph level: each text drawn is one isolate of its
+//!   own direction, else the document's (a composite text's too), so the
+//!   paragraph level orders nothing, and the layout places each line at
+//!   the start of the document's direction (UT-20);
 //! - each grapheme cluster takes a script (`unicode-script`; common
 //!   characters take the script of the run around them) and a font, the
 //!   first embedded one whose cmap covers the whole cluster, so that a base
@@ -168,6 +171,9 @@ pub(crate) struct Run {
     /// runs of different directions the caret stands on the side of the
     /// character before it (UT-35).
     pub carets: Vec<(u32, f32)>,
+    /// The value's own direction is right to left: its first strong
+    /// character, else the screen's base direction (UT-05).
+    pub rtl: bool,
 }
 
 /// Vertical metrics of one size, in whole pixels.
@@ -580,7 +586,8 @@ impl TextEngine {
         };
         // The value as drawn, and where each caret position starts in it.
         let mut shown = String::with_capacity(text.len() + 8);
-        shown.push(match bidi::field_direction(text, field) {
+        let direction = bidi::field_direction(text, field);
+        shown.push(match direction {
             Direction::Ltr => LRI,
             Direction::Rtl => RLI,
         });
@@ -675,6 +682,7 @@ impl TextEngine {
         Ok(Run {
             line: Line { glyphs, width: pen },
             carets,
+            rtl: direction == Direction::Rtl,
         })
     }
 

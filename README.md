@@ -22,8 +22,13 @@ as visible escapes, and untrusted text and text the host marks literal
 show their formatting characters escaped too. Runs are split by script
 and level, each grapheme cluster takes the first embedded font that
 covers it (so a base keeps its marks), and runs are shaped by `harfrust`
-in the document's `lang`, Latin included. The layout is not mirrored for
-a right-to-left document yet (UT-20). A private draw stays strict, as
+in the document's `lang`, Latin included. A right-to-left document is
+laid out mirrored (UT-20): text blocks end at the column's right edge, a
+choice's mark and a field's label stand on the right, trees indent
+leftwards, table columns run from the right, the buttons stand at the
+bottom left with OK first, and the scroll bar is on the left.
+Instruments stay physical, only their name and text following the
+direction; tiles keep the host's geometry. A private draw stays strict, as
 before: right-to-left text, formatting characters, controls and missing
 glyphs refuse it.
 

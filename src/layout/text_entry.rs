@@ -4,6 +4,14 @@
 //! error under the box. In a column narrower than [`MIN_EMS`] body ems, the
 //! text form instead, and the frame is never refused for the width. The
 //! value is drawn from the document only: the renderer keeps none.
+//!
+//! In a right-to-left document (UT-20), the label, the text form and the
+//! error end at the column's right edge, and a value whose own direction
+//! is right to left (its first strong character, else the screen's)
+//! starts at the box's right edge: the pinned rule then scrolls it from
+//! there, as measured from the value's right end. A left-to-right value
+//! keeps its start on the left, and a left-to-right document draws as
+//! before.
 
 use manyui_core::{text_entry_text, Widget};
 
@@ -93,8 +101,10 @@ impl Builder<'_, '_> {
             let shown = self.field_line(value, literal)?;
             let text = text_entry_text(self.labels.separator, &label, &shown);
             let colour = if *enabled { s.text } else { s.muted };
+            let mark = self.mark();
             let lines = self.lines(Weight::Regular, m.body, &text, self.w)?;
             self.y += self.emit(lines, self.x, self.y, Weight::Regular, m.body, colour);
+            self.mirror_since(mark);
         } else {
             let state = (*enabled, error.is_some());
             self.entry_box(id, (label.as_str(), value.as_str(), *caret), state, literal)?;
@@ -121,8 +131,10 @@ impl Builder<'_, '_> {
         let (m, s) = (self.m, self.s);
         let colour = if enabled { s.text } else { s.muted };
         let top = self.y;
+        let mark = self.mark();
         let lines = self.lines(Weight::Regular, m.body, label, self.w)?;
         self.y += self.emit(lines, self.x, self.y, Weight::Regular, m.body, colour);
+        self.mirror_since(mark);
         let run = self
             .engine
             .run(Weight::Regular, m.body, value, literal)
@@ -171,11 +183,15 @@ impl Builder<'_, '_> {
             .iter()
             .find(|entry| entry.id == id)
             .map(|entry| (entry.scroll, entry.caret));
+        // From the right edge: the scroll is measured from the value's
+        // right end, and kept so in the next frame's `previous`.
+        let mirrored = self.rtl && run.rtl;
+        let width = run.line.width.ceil() as i32;
         let view = View {
-            width: run.line.width.ceil() as i32,
+            width,
             room: w - 2 * m.unit,
             caret,
-            caret_x,
+            caret_x: if mirrored { width - caret_x } else { caret_x },
             margin: i32::from(m.body),
         };
         let offset = scroll(view, previous);
@@ -184,7 +200,11 @@ impl Builder<'_, '_> {
             scroll: offset,
             caret,
         });
-        let text_x = x + m.unit - offset;
+        let text_x = if mirrored {
+            x + w - m.unit + offset - width
+        } else {
+            x + m.unit - offset
+        };
         let carets: Vec<(u32, i32)> = run
             .carets
             .iter()
@@ -259,7 +279,9 @@ impl Builder<'_, '_> {
         };
         let lines = self.lines(Weight::Regular, m.body, &text, self.w)?;
         self.y += m.unit / 2;
+        let mark = self.mark();
         self.y += self.emit(lines, self.x, self.y, Weight::Regular, m.body, colour);
+        self.mirror_since(mark);
         Ok(())
     }
 }
@@ -317,6 +339,7 @@ mod tests {
             focus: None,
             in_footer: false,
             document: &document,
+            rtl: false,
             items: Vec::new(),
             zone: Zone::Entry(0),
             collection: 0,

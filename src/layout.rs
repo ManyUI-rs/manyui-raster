@@ -16,6 +16,18 @@
 //! last: they are the renderer's, not choices of the document. Every row
 //! and button drawn is a pointer target of the plan.
 //!
+//! While the document's base direction is right to left, the layout is
+//! mirrored (MUI-057, UT-20): each widget is laid out as from the left,
+//! then mirrored about the column, so that start and end swap. Text blocks
+//! end at the column's right edge, a choice's mark and a field's label
+//! stand on the right, trees indent leftwards, table columns run from the
+//! right, and the buttons stand at the bottom left, OK first. Text keeps
+//! its own order inside its line; only where the line stands changes.
+//! Instruments keep their face as drawn (a bar fills from left to right),
+//! and their name and text follow the direction; tiles keep the host's
+//! geometry, their labels at each tile's right edge; a text entry's value
+//! starts on the side of its own direction.
+//!
 //! Trees, tables and tiles are laid out in `collections`, text entries
 //! in `text_entry`.
 
@@ -163,6 +175,8 @@ pub(crate) enum Direction {
     Up,
     Down,
     Right,
+    /// A collapsed tree row in a right-to-left document (UT-20).
+    Left,
 }
 
 /// One paint operation, in the coordinates of its layer.
@@ -233,6 +247,32 @@ impl Op {
             Op::Text { baseline, .. } => *baseline += dy,
             Op::Logo { y, .. } | Op::Slot { y, .. } => *y += dy,
             Op::ClipX { op, .. } => op.shift(dy),
+        }
+    }
+
+    /// Mirrored about the vertical line at `axis / 2` (UT-20): `axis` is
+    /// twice that line's x. A text keeps its own order and a mark its
+    /// shape, but a triangle pointing right then points left. The logo and
+    /// a slot are placed where they are laid out.
+    fn mirror(&mut self, axis: i32) {
+        match self {
+            Op::Rect { x, w, .. } | Op::RoundRect { x, w, .. } | Op::Strokes { x, w, .. } => {
+                *x = axis - *x - *w;
+            }
+            Op::Mark { kind, x, size, .. } => {
+                *x = axis - *x - *size;
+                if *kind == MarkKind::Triangle(Direction::Right) {
+                    *kind = MarkKind::Triangle(Direction::Left);
+                }
+            }
+            Op::Text { x, line, .. } => *x = axis - *x - line.width.ceil() as i32,
+            Op::ClipX { x0, x1, op } => {
+                let (left, right) = (axis - *x1, axis - *x0);
+                *x0 = left;
+                *x1 = right;
+                op.mirror(axis);
+            }
+            Op::Logo { .. } | Op::Slot { .. } => {}
         }
     }
 }
@@ -346,6 +386,8 @@ pub(crate) struct Plan {
     pub row_height: Option<i32>,
     /// The column: left edge and width.
     pub column: (i32, i32),
+    /// Laid out right to left (UT-20): the scroll bar goes on the left.
+    pub mirrored: bool,
     /// Rows and buttons, in drawing order.
     pub targets: Vec<PlanTarget>,
     /// Where each widget, the title and the product name were laid out.
@@ -508,6 +550,15 @@ fn fitting_buttons(
     })
 }
 
+/// How many operations, targets and drawing areas a builder held at some
+/// point, so that what it laid out since can be mirrored (UT-20).
+#[derive(Clone, Copy)]
+struct Mark {
+    ops: usize,
+    targets: usize,
+    drawings: usize,
+}
+
 struct Builder<'a, 'l> {
     engine: &'a mut TextEngine,
     m: Metrics,
@@ -529,6 +580,8 @@ struct Builder<'a, 'l> {
     /// Laying out the footer, drawn on the surface colour.
     in_footer: bool,
     document: &'a Document,
+    /// The document's base direction is right to left: mirror (UT-20).
+    rtl: bool,
     /// The focused row or selected tile of each tree, table or tiles.
     items: Vec<Option<String>>,
     zone: Zone,
@@ -562,6 +615,50 @@ struct Builder<'a, 'l> {
 }
 
 impl Builder<'_, '_> {
+    fn mark(&self) -> Mark {
+        Mark {
+            ops: self.ops.len(),
+            targets: self.targets.len(),
+            drawings: self.drawings.len(),
+        }
+    }
+
+    /// In a right-to-left document, mirror what was laid out since `mark`
+    /// about the column (UT-20): its operations, its pointer targets and
+    /// its drawing areas. A text entry's carets are placed by the entry
+    /// itself.
+    fn mirror_since(&mut self, mark: Mark) {
+        if !self.rtl {
+            return;
+        }
+        let axis = 2 * self.x + self.w;
+        for op in &mut self.ops[mark.ops..] {
+            op.mirror(axis);
+        }
+        for placed in &mut self.targets[mark.targets..] {
+            placed.rect.0 = axis - placed.rect.0 - placed.rect.2;
+        }
+        for drawing in &mut self.drawings[mark.drawings..] {
+            drawing.rect.0 = axis - drawing.rect.0 - drawing.rect.2;
+        }
+    }
+
+    /// A paragraph that follows the text direction: from the column's
+    /// right edge in a right-to-left document. For a widget's own text
+    /// where the widget is not mirrored whole.
+    fn text_block(
+        &mut self,
+        text: &str,
+        weight: Weight,
+        size: u16,
+        colour: Rgb,
+    ) -> Result<(), DrawError> {
+        let mark = self.mark();
+        self.paragraph(text, weight, size, colour)?;
+        self.mirror_since(mark);
+        Ok(())
+    }
+
     /// One field of the document as drawn (see [`field`]).
     fn field<'t>(&self, text: &'t str, literal: bool) -> Result<Cow<'t, str>, DrawError> {
         field(
@@ -677,7 +774,21 @@ impl Builder<'_, '_> {
 
     fn widget(&mut self, widget: &Widget) -> Result<(), DrawError> {
         let top = self.y;
+        let mark = self.mark();
         self.widget_ops(widget)?;
+        // A group's children are widgets of their own; text entries,
+        // instruments and tiles mirror their parts themselves, since each
+        // keeps one as it is (UT-20).
+        let own = matches!(
+            widget,
+            Widget::Group { .. }
+                | Widget::TextEntry { .. }
+                | Widget::Instrument { .. }
+                | Widget::Tiles { .. }
+        );
+        if !own {
+            self.mirror_since(mark);
+        }
         let unlabelled = matches!(widget, Widget::Group { label, .. } if label.is_empty());
         if !unlabelled {
             self.boxes.push(PlanBox {
@@ -698,7 +809,7 @@ impl Builder<'_, '_> {
             } => {
                 if !label.is_empty() {
                     let label = self.field(label, literal)?;
-                    self.paragraph(&label, Weight::Bold, self.m.heading, s.text)?;
+                    self.text_block(&label, Weight::Bold, self.m.heading, s.text)?;
                 }
                 for child in children {
                     self.widget(child)?;
@@ -905,6 +1016,9 @@ impl Builder<'_, '_> {
                 let slot = &slots[index];
                 let x = if slot.centred {
                     self.x + (self.w - slot.w).max(0) / 2
+                } else if self.rtl {
+                    // At the start: the right edge (UT-20).
+                    self.x + self.w - slot.w
                 } else {
                     self.x
                 };
@@ -1377,6 +1491,7 @@ pub(crate) fn plan<'f>(
         focus: None,
         in_footer: false,
         document,
+        rtl: document.base_direction() == manyui_core::Direction::Rtl,
         items: focus
             .items
             .iter()
@@ -1426,9 +1541,16 @@ pub(crate) fn plan<'f>(
         let text_h = lines.len() as i32 * m.heading_line.height;
         let inner = text_h.max(logo_h);
         header_h = inner + 2 * m.unit;
-        if look.logo.is_some() {
+        if let Some(logo) = &look.logo {
+            // At the start of the column: its right edge in a right-to-left
+            // document (UT-20), the name before it.
+            let x = if builder.rtl {
+                column_x + column_w - logo.width as i32
+            } else {
+                column_x
+            };
             builder.ops.push(Op::Logo {
-                x: column_x,
+                x,
                 y: m.unit + (inner - logo_h) / 2,
             });
         }
@@ -1447,6 +1569,7 @@ pub(crate) fn plan<'f>(
             colour: scheme.muted,
         });
         let mut header = std::mem::take(&mut builder.ops);
+        let mark = builder.mark();
         builder.emit(
             lines,
             column_x + logo_w,
@@ -1455,6 +1578,7 @@ pub(crate) fn plan<'f>(
             m.heading,
             scheme.text,
         );
+        builder.mirror_since(mark);
         fixed.append(&mut header);
         fixed.append(&mut builder.ops);
         if product.is_some() {
@@ -1510,7 +1634,9 @@ pub(crate) fn plan<'f>(
     }
 
     // Buttons: at the bottom right of the column, above the footer: Back,
-    // the document's actions, then OK.
+    // the document's actions, then OK. Mirrored in a right-to-left
+    // document (UT-20): at the bottom left, OK first, as the platforms
+    // put the primary action on the left there.
     let mut actions_h = 0;
     if !buttons.is_empty() || ok || back {
         // Each: target, ID, text, enabled, focused.
@@ -1566,6 +1692,7 @@ pub(crate) fn plan<'f>(
         }
         let y = height - footer_h - actions_h + m.unit + 2 * m.ring;
         let mut x = column_x + column_w - total + m.unit + 2 * m.ring;
+        let mark = builder.mark();
         for (target, id, enabled, focused, lines, w) in laid {
             if focused {
                 builder.focus_ring(x, y, w, button_h);
@@ -1614,6 +1741,7 @@ pub(crate) fn plan<'f>(
             }
             x += w + m.unit + 4 * m.ring;
         }
+        builder.mirror_since(mark);
         fixed.append(&mut builder.ops);
     }
     // The buttons' targets go after the rows', in drawing order.
@@ -1628,7 +1756,7 @@ pub(crate) fn plan<'f>(
     builder.y = m.unit * 2;
     let title_top = builder.y;
     let title = builder.field(document.title(), false)?;
-    builder.paragraph(&title, Weight::Bold, m.title, scheme.text)?;
+    builder.text_block(&title, Weight::Bold, m.title, scheme.text)?;
     builder.boxes.push(PlanBox {
         id: "manyui.title".into(),
         rect: (column_x, title_top, column_w, builder.y - title_top),
@@ -1648,6 +1776,7 @@ pub(crate) fn plan<'f>(
         cursor_row: builder.cursor_row,
         row_height: builder.row_height,
         column: (column_x, column_w),
+        mirrored: builder.rtl,
         targets: builder.targets,
         boxes: builder.boxes,
         drawings: builder.drawings,

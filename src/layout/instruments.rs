@@ -20,6 +20,13 @@
 //! text equivalent in a box instead, and reported ([`super::Plan::fallbacks`]); the frame is never
 //! refused for it. A sparkline is never drawn, not even in a KPI tile: its
 //! history is the browser's.
+//!
+//! In a right-to-left document, instruments stay physical (UT-20): a dial,
+//! a bar or a bar graph is drawn as in a left-to-right one, filling from
+//! left to right as on a real panel, with the labels beside its marks
+//! where they are. Only the name, the value and the text written above and
+//! under it, and the text equivalent drawn instead, follow the text
+//! direction and end at the column's right edge.
 
 use manyui_core::{
     instrument_text, InstrumentKind, NonFinite, Range, RangeRole, Stroke, StrokePoint, TraitValue,
@@ -390,10 +397,13 @@ impl Builder<'_, '_> {
         // colour alone does not say what it stands for.
         let named = kind != InstrumentKind::Stacklight || tiers_named(traits);
         if !fits || !named {
-            return self.instrument_fallback(id, kind, name, text);
+            let mark = self.mark();
+            self.instrument_fallback(id, kind, name, text)?;
+            self.mirror_since(mark);
+            return Ok(());
         }
         let (m, s) = (self.m, self.s);
-        self.paragraph(name, Weight::Regular, m.body, s.muted)?;
+        self.text_block(name, Weight::Regular, m.body, s.muted)?;
         let value = value_text(kind, traits, display);
         match kind {
             InstrumentKind::Gauge | InstrumentKind::Meter | InstrumentKind::Dial => {
@@ -445,12 +455,12 @@ impl Builder<'_, '_> {
         // The host's text is not written when it only repeats the value.
         let repeats = value.as_deref().map(str::trim) == Some(text.trim());
         if let Some(value) = value.filter(|_| !written) {
-            self.paragraph(&value, Weight::Bold, m.heading, s.text)?;
+            self.text_block(&value, Weight::Bold, m.heading, s.text)?;
         }
         if repeats {
             return Ok(());
         }
-        self.paragraph(text, Weight::Regular, m.body, s.text)
+        self.text_block(text, Weight::Regular, m.body, s.text)
     }
 
     fn fraction_of(&self, kind: InstrumentKind, traits: &Traits) -> Option<f32> {
@@ -821,7 +831,7 @@ impl Builder<'_, '_> {
     ) -> Result<(), DrawError> {
         let (m, s) = (self.m, self.s);
         if let Some(display) = display {
-            self.paragraph(display, Weight::Bold, m.heading, s.text)?;
+            self.text_block(display, Weight::Bold, m.heading, s.text)?;
         }
         let log = text_trait(traits, "scale") == Some("log");
         let scale = bounds(kind, traits);
