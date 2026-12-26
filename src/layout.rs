@@ -1004,12 +1004,13 @@ impl Builder<'_, '_> {
             self.x + self.w - m.unit - text_x,
         )?;
         let height = lines.len() as i32 * m.body_line.height + m.unit;
-        // Selected while OK or Back has the focus: the radio mark only.
-        let (fill, colour, mark, mark_colour) = match (choice.enabled, focused, selected) {
-            (true, true, _) => (Some(s.accent), s.on_accent, MarkKind::RingDot, s.on_accent),
-            (true, false, true) => (Some(s.surface), s.text, MarkKind::RingDot, s.accent),
-            (true, false, false) => (Some(s.surface), s.text, MarkKind::Ring, s.text),
-            (false, _, _) => (None, s.muted, MarkKind::Ring, s.muted),
+        // The dot marks the list's cursor only while the list has the
+        // focus: otherwise every ring is empty, so that the first enabled
+        // choice, selected by default, never reads as the current option.
+        let (fill, colour, mark, mark_colour) = match (choice.enabled, focused) {
+            (true, true) => (Some(s.accent), s.on_accent, MarkKind::RingDot, s.on_accent),
+            (true, false) => (Some(s.surface), s.text, MarkKind::Ring, s.text),
+            (false, _) => (None, s.muted, MarkKind::Ring, s.muted),
         };
         let index = self.choice_ids.iter().position(|id| *id == choice.id);
         if let Some(index) = index.filter(|_| choice.enabled) {

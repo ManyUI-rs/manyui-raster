@@ -356,6 +356,55 @@ fn the_hosts_focus_opens_a_new_screen_at_the_top_then_is_followed() {
     assert!(gate.page().unwrap().offset > first.max_offset / 2);
 }
 
+/// How many radio rings with a dot `document` draws with the list's
+/// cursor on `item-0` and the focus in `zone`.
+fn dots(document: &Document, zone: controller::Zone) -> usize {
+    let mut engine = TextEngine::new(Fonts::noto_sans().unwrap());
+    let look = Look {
+        metrics: Metrics::new(&engine, Scale::ONE),
+        scheme: Scheme::light(),
+        product: None,
+        logo: None,
+    };
+    let focus = layout::Focus {
+        selected: Some("item-0"),
+        items: Vec::new(),
+        zone,
+        entry: None,
+        scrolls: &[],
+    };
+    let plan = layout::plan(
+        &mut engine,
+        &look,
+        &Labels::english(),
+        (document, &[]),
+        focus,
+        (WIDTH, HEIGHT),
+    )
+    .unwrap();
+    plan.fixed
+        .iter()
+        .chain(&plan.content)
+        .filter(|op| matches!(op, Op::Mark { kind, .. } if *kind == MarkKind::RingDot))
+        .count()
+}
+
+#[test]
+fn the_radio_dot_marks_the_cursor_only_while_the_list_has_the_focus() {
+    let options = disks(3).with_ok().with_back();
+    // Four trailing actions are radio rows too, never buttons (MUI-051).
+    let rows = actions(disks(4), &["item-0", "item-1", "item-2", "item-3"])
+        .with_ok()
+        .with_back();
+    assert!(layout::buttons(&rows).is_empty());
+    for document in [options, rows] {
+        assert_eq!(dots(&document, controller::Zone::Choices), 1);
+        // OK or Back has the focus: every ring is empty, the cursor's too.
+        assert_eq!(dots(&document, controller::Zone::Ok), 0);
+        assert_eq!(dots(&document, controller::Zone::Back), 0);
+    }
+}
+
 /// Marks every listed choice as an action (MUI-051).
 fn actions(mut document: Document, ids: &[&str]) -> Document {
     for id in ids {

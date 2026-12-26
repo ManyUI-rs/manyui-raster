@@ -62,7 +62,8 @@ pub enum Role {
     Link,
     /// A choice drawn as a button, or OK, or Back.
     Button,
-    /// A choice drawn as a list row: selectable, one selected.
+    /// A choice drawn as a list row: selectable, the list's cursor selected
+    /// while the list has the focus, none otherwise.
     ListItem,
     /// A progress bar, with its amount as value.
     Progress,
@@ -144,7 +145,8 @@ pub struct AccessNode {
     pub offscreen: bool,
     /// The controller's focus as this frame drew it.
     pub focused: bool,
-    /// The focused row of a tree or table, the selected tile or choice.
+    /// The focused row of a tree or table, the selected tile, or the
+    /// list's cursor while the list has the focus.
     pub selected: Option<bool>,
     /// An expandable tree row: whether it is expanded.
     pub expanded: Option<bool>,
@@ -646,7 +648,11 @@ impl TreeBuilder<'_, '_> {
         let mut node = AccessNode::new(format!("choice:{id}"), role, label.to_owned());
         node.disabled = !enabled;
         if !button {
-            node.selected = Some(self.frame.selected.as_deref() == Some(id));
+            // As drawn: the list's cursor is selected only while the list
+            // has the focus, so that an unfocused list announces no option
+            // as chosen.
+            let list_focused = matches!(self.frame.focus, Some(Target::Row(_)));
+            node.selected = Some(list_focused && self.frame.selected.as_deref() == Some(id));
             node.position = index.map(|i| (i + 1, self.choices.len()));
         }
         if enabled {
