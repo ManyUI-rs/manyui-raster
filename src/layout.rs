@@ -222,7 +222,10 @@ pub(crate) enum Op {
     /// The strokes of a drawing area (MUI-055), painted in `ink` inside
     /// the area `x, y, w, h` and clipped to it; widths from `widths.0` to
     /// `widths.1` pixels. A copy of the document's strokes, dropped with
-    /// the plan.
+    /// the plan. `id` is the drawing area's widget ID, under which the
+    /// renderer may keep the pixels of its strokes (the stroke cache,
+    /// `drawing::StrokeCache`); `None` for an instrument's strokes, never
+    /// kept.
     Strokes {
         x: i32,
         y: i32,
@@ -231,6 +234,7 @@ pub(crate) enum Op {
         strokes: Vec<Stroke>,
         widths: (f32, f32),
         ink: Rgb,
+        id: Option<String>,
     },
     /// `op` painted only in the columns `x0..x1`: a text entry's value,
     /// scrolled in its box (MUI-048).
@@ -1309,6 +1313,7 @@ impl Builder<'_, '_> {
             strokes: strokes.to_vec(),
             widths: (b as f32, 2.0 * m.unit as f32),
             ink: s.text,
+            id: Some(id.to_owned()),
         });
         self.drawings.push(PlanDrawing {
             id: id.to_owned(),

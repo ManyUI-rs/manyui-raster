@@ -371,6 +371,7 @@ impl Builder<'_, '_> {
             strokes,
             widths: (width, width),
             ink,
+            id: None,
         });
     }
 
