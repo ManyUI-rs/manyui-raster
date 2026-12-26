@@ -31,6 +31,11 @@ fn screen(id: &str, children: Vec<Widget>, footer: Vec<Widget>) -> Document {
 }
 
 fn disks(count: usize) -> Document {
+    disks_in(0..count)
+}
+
+/// The disk screen with its disks `item-{index}` in `order`.
+fn disks_in(order: impl Iterator<Item = usize>) -> Document {
     let mut children = vec![
         Widget::Text {
             id: "intro".into(),
@@ -44,7 +49,7 @@ fn disks(count: usize) -> Document {
     children.push(Widget::Group {
         id: "list".into(),
         label: String::new(),
-        children: (0..count)
+        children: order
             .map(|index| {
                 choice(
                     &format!("item-{index}"),
@@ -336,6 +341,416 @@ fn the_focused_row_is_scrolled_into_view() {
     // Top scrolls; the focus stays where it was.
     assert_eq!(gate.page().unwrap().offset, 0);
     assert_eq!(gate.focused_choice(), Some("item-29"));
+}
+
+#[test]
+fn the_hosts_focus_opens_a_new_screen_at_the_top_then_is_followed() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = ControllerGate::new_focused(disks(30), Some("item-29")).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    let first = gate.page().unwrap();
+    assert!(first.max_offset > 0);
+    assert_eq!(first.offset, 0);
+    assert_eq!(gate.focused_choice(), Some("item-29"));
+    // The host moves its focus on the screen drawn, after its key: the
+    // focus is scrolled into view.
+    gate.replace_document_focused(disks(30), Some("item-28"))
+        .unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert!(gate.page().unwrap().offset > first.max_offset / 2);
+}
+
+/// How many radio rings with a dot `document` draws with the list's
+/// cursor on `item-0` and the focus in `zone`.
+fn dots(document: &Document, zone: controller::Zone) -> usize {
+    dots_of(document, zone, false)
+}
+
+/// [`dots`], with the cursor moved there by a revision and not yet
+/// acknowledged when `moved` (KG-08d).
+fn dots_of(document: &Document, zone: controller::Zone, moved: bool) -> usize {
+    let mut engine = TextEngine::new(Fonts::noto_sans().unwrap());
+    let look = Look {
+        metrics: Metrics::new(&engine, Scale::ONE),
+        scheme: Scheme::light(),
+        product: None,
+        logo: None,
+    };
+    let focus = layout::Focus {
+        selected: Some("item-0"),
+        items: Vec::new(),
+        zone,
+        entry: None,
+        scrolls: &[],
+        cursor_moved: moved,
+    };
+    let plan = layout::plan(
+        &mut engine,
+        &look,
+        &Labels::english(),
+        (document, &[]),
+        focus,
+        (WIDTH, HEIGHT),
+    )
+    .unwrap();
+    plan.fixed
+        .iter()
+        .chain(&plan.content)
+        .filter(|op| matches!(op, Op::Mark { kind, .. } if *kind == MarkKind::RingDot))
+        .count()
+}
+
+#[test]
+fn the_radio_dot_marks_the_cursor_wherever_enter_or_ok_acts_on_it() {
+    use controller::Zone;
+    // Options confirmed by OK: the dot stays on the cursor while OK or a
+    // text entry has the focus, since Enter there picks it.
+    let options = disks(3).with_ok().with_back();
+    assert_eq!(dots(&options, Zone::Choices), 1);
+    assert_eq!(dots(&options, Zone::Ok), 1);
+    assert_eq!(dots(&options, Zone::Entry(0)), 1);
+    assert_eq!(dots(&options, Zone::Back), 0);
+    assert_eq!(dots(&options, Zone::Collection(0)), 0);
+    // A cursor a revision moved is not what Enter or OK takes until a
+    // press confirms it (KG-08d): no dot anywhere until then.
+    for zone in [Zone::Choices, Zone::Ok, Zone::Entry(0)] {
+        assert_eq!(dots_of(&options, zone, true), 0, "{zone:?}");
+    }
+    // Four trailing actions are radio rows, never buttons (MUI-051), and
+    // act only from the list: no dot anywhere else.
+    let rows = actions(disks(4), &["item-0", "item-1", "item-2", "item-3"])
+        .with_ok()
+        .with_back();
+    assert!(layout::buttons(&rows).is_empty());
+    assert_eq!(dots(&rows, Zone::Choices), 1);
+    for zone in [Zone::Ok, Zone::Entry(0), Zone::Back, Zone::Collection(0)] {
+        assert_eq!(dots(&rows, zone), 0, "{zone:?}");
+    }
+}
+
+/// A long list whose cursor, set by the host, is below the fold of a new
+/// screen, drawn and presented.
+fn below_the_fold(renderer: &mut GraphicalRenderer, document: Document) -> ControllerGate {
+    let mut gate = ControllerGate::new_focused(document, Some("item-29")).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert_eq!(gate.page().unwrap().offset, 0);
+    assert!(renderer.targets().rect(Target::Row(29)).is_none());
+    gate
+}
+
+fn present(renderer: &mut GraphicalRenderer, gate: &mut ControllerGate) {
+    let token = renderer.draw(gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+}
+
+fn selects(outcome: Result<RasterOutcome, GateError>, id: &str) -> bool {
+    matches!(outcome, Ok(RasterOutcome::Select(select)) if select.choice_id == id)
+}
+
+#[test]
+fn enter_on_a_cursor_below_the_fold_reveals_it_then_acts() {
+    let all: Vec<String> = (0..30).map(|index| format!("item-{index}")).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    // An option row, as on Installer's disk screen, and an action row.
+    for document in [disks(30), actions(disks(30), &all)] {
+        let mut renderer = renderer(Style::light());
+        let mut gate = below_the_fold(&mut renderer, document);
+        // The first Enter only scrolls the cursor into view: no intent.
+        assert_eq!(
+            gate.handle(RasterKey::Activate),
+            Ok(RasterOutcome::Continue)
+        );
+        present(&mut renderer, &mut gate);
+        assert!(gate.page().unwrap().offset > 0);
+        let row = renderer.targets().rect(Target::Row(29)).unwrap();
+        assert!(row.height > 0);
+        // Seen: the next Enter acts on it.
+        assert!(selects(gate.handle(RasterKey::Activate), "item-29"));
+    }
+}
+
+#[test]
+fn ok_on_an_option_below_the_fold_reveals_it_then_acts() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = below_the_fold(&mut renderer, disks(30).with_ok());
+    gate.handle(RasterKey::NextZone).unwrap();
+    present(&mut renderer, &mut gate);
+    // OK is pinned: focusing it scrolls nothing.
+    assert_eq!(gate.page().unwrap().offset, 0);
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
+    present(&mut renderer, &mut gate);
+    assert!(gate.page().unwrap().offset > 0);
+    assert!(renderer.targets().rect(Target::Row(29)).is_some());
+    assert!(selects(gate.handle(RasterKey::Activate), "item-29"));
+}
+
+#[test]
+fn ok_never_acts_on_an_action_row() {
+    let all: Vec<String> = (0..30).map(|index| format!("item-{index}")).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let mut renderer = renderer(Style::light());
+    let document = actions(disks(30), &all).with_ok();
+    let mut gate = below_the_fold(&mut renderer, document);
+    gate.handle(RasterKey::NextZone).unwrap();
+    present(&mut renderer, &mut gate);
+    // Commands act only from their list: OK neither acts nor scrolls.
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.page().unwrap().offset, 0);
+}
+
+/// A line's commands, actions drawn as rows (MUI-051), as in the PackML
+/// example: `enabled` names those the state lets run.
+fn commands(enabled: &[&str]) -> Document {
+    let ids = ["start", "stop", "reset", "clear", "abort"];
+    let mut children = vec![Widget::Text {
+        id: "state".into(),
+        text: "État de la ligne".into(),
+    }];
+    children.extend(ids.iter().map(|id| {
+        Widget::Choice(Choice {
+            id: (*id).into(),
+            label: (*id).into(),
+            enabled: enabled.contains(id),
+        })
+    }));
+    actions(screen("commands", children, vec![]), &ids)
+}
+
+fn cursor_selected(renderer: &GraphicalRenderer, id: &str) -> Option<bool> {
+    let key = format!("choice:{id}");
+    renderer.accessibility().get(&key).unwrap().selected
+}
+
+#[test]
+fn enter_on_a_cursor_a_revision_moved_only_confirms_it_then_acts() {
+    let mut renderer = renderer(Style::light());
+    // Aborted: Clear is the only command that can run, and the cursor.
+    let aborted = commands(&["clear"]);
+    assert!(layout::buttons(&aborted).is_empty());
+    let mut gate = shown(&mut renderer, aborted);
+    assert_eq!(gate.focused_choice(), Some("clear"));
+    assert!(selects(gate.handle(RasterKey::Activate), "clear"));
+    // Clearing: Clear can no longer run, and the cursor moves by itself to
+    // Abort, on screen. Nothing acts before that frame is presented.
+    gate.replace_document(commands(&["abort"]));
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Err(GateError::NotOnScreen)
+    );
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), Some("abort"));
+    assert!(renderer.targets().rect(Target::Row(4)).is_some());
+    // Not yet what Enter takes: no dot, not selected (one predicate).
+    assert_eq!(cursor_selected(&renderer, "abort"), Some(false));
+    assert!(gate.page().unwrap().cursor_unseen);
+    // The second Enter only confirms where the cursor went: no intent.
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
+    present(&mut renderer, &mut gate);
+    assert_eq!(cursor_selected(&renderer, "abort"), Some(true));
+    assert!(!gate.page().unwrap().cursor_unseen);
+    // The third acts.
+    assert!(selects(gate.handle(RasterKey::Activate), "abort"));
+}
+
+#[test]
+fn the_persons_own_navigation_acknowledges_a_moved_cursor() {
+    let keys = [
+        (RasterKey::Next, "abort"),
+        (RasterKey::Top, "stop"),
+        (RasterKey::PageDown, "stop"),
+        (RasterKey::Point(Target::Row(1)), "stop"),
+    ];
+    for (key, id) in keys {
+        let mut renderer = renderer(Style::light());
+        let mut gate = shown(&mut renderer, commands(&["clear"]));
+        assert!(selects(gate.handle(RasterKey::Activate), "clear"));
+        // Stop and Abort can run: the cursor moves by itself to Stop.
+        gate.replace_document(commands(&["stop", "abort"]));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("stop"));
+        assert_eq!(cursor_selected(&renderer, "stop"), Some(false));
+        // A key of the person's, moving the cursor or not, acknowledges it.
+        assert_eq!(gate.handle(key.clone()), Ok(RasterOutcome::Continue));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some(id));
+        assert_eq!(cursor_selected(&renderer, id), Some(true), "{key:?}");
+        // So the next Enter acts at once.
+        assert!(selects(gate.handle(RasterKey::Activate), id), "{key:?}");
+    }
+}
+
+#[test]
+fn a_host_acting_on_enter_itself_reveals_the_cursor_first() {
+    // In view: the host may act at once, and there is nothing to reveal.
+    let mut renderer = renderer(Style::light());
+    let mut gate = ControllerGate::new_focused(disks(30), Some("item-0")).unwrap();
+    present(&mut renderer, &mut gate);
+    assert!(gate.can_act_on_choice());
+    assert!(!gate.reveal_focused_choice());
+    assert!(gate.can_act_on_choice());
+    // Installer's disk screen: the default disk is below the fold of a
+    // screen opened at the top.
+    let mut renderer = self::renderer(Style::light());
+    let mut gate = below_the_fold(&mut renderer, disks(30));
+    assert!(gate.can_act());
+    assert!(!gate.can_act_on_choice());
+    // The press only reveals it; the host consumes the key.
+    assert!(gate.reveal_focused_choice());
+    assert!(!gate.can_act_on_choice());
+    assert!(!gate.reveal_focused_choice());
+    present(&mut renderer, &mut gate);
+    assert!(gate.page().unwrap().offset > 0);
+    assert!(renderer.targets().rect(Target::Row(29)).is_some());
+    // Seen: the next press acts on the host's selection.
+    assert!(gate.can_act_on_choice());
+    assert_eq!(gate.focused_choice(), Some("item-29"));
+}
+
+#[test]
+fn a_host_acting_on_enter_itself_does_not_act_on_a_cursor_a_revision_moved() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, commands(&["clear"]));
+    assert!(gate.can_act_on_choice());
+    gate.replace_document(commands(&["abort"]));
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), Some("abort"));
+    assert!(gate.can_act());
+    assert!(!gate.can_act_on_choice());
+    assert!(gate.reveal_focused_choice());
+    present(&mut renderer, &mut gate);
+    assert!(gate.can_act_on_choice());
+    // The host's focus moved by the person's key is theirs (KG-08d).
+    let up = commands(&["stop", "abort"]);
+    gate.replace_document_focused_by(up, Some("stop"), FocusCause::Person)
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert!(gate.can_act_on_choice());
+}
+
+/// A host's gate on the commands, its session's selection on Stop,
+/// presented.
+fn hosted(renderer: &mut GraphicalRenderer) -> ControllerGate {
+    let document = commands(&["stop", "abort"]);
+    let mut gate = ControllerGate::new_focused(document, Some("stop")).unwrap();
+    present(renderer, &mut gate);
+    assert!(gate.can_act_on_choice());
+    gate
+}
+
+#[test]
+fn a_host_focus_a_revision_moved_is_confirmed_before_it_acts() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = hosted(&mut renderer);
+    // A revision makes Stop unavailable, and the host's session moves its
+    // selection to Abort.
+    let revised = commands(&["abort"]);
+    gate.replace_document_focused_by(revised, Some("abort"), FocusCause::Revision)
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), Some("abort"));
+    // No dot, not selected, not admitted for the host.
+    assert_eq!(cursor_selected(&renderer, "abort"), Some(false));
+    assert!(!gate.can_act_on_choice());
+    // Enter only confirms it; the next one acts.
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
+    present(&mut renderer, &mut gate);
+    assert_eq!(cursor_selected(&renderer, "abort"), Some(true));
+    assert!(gate.can_act_on_choice());
+    assert!(selects(gate.handle(RasterKey::Activate), "abort"));
+    // Without a cause, the same: a revision is the default.
+    let mut renderer = self::renderer(Style::light());
+    let mut gate = hosted(&mut renderer);
+    gate.replace_document_focused(commands(&["abort"]), Some("abort"))
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert!(!gate.can_act_on_choice());
+    assert!(gate.reveal_focused_choice());
+    present(&mut renderer, &mut gate);
+    assert!(gate.can_act_on_choice());
+}
+
+#[test]
+fn a_host_focus_the_persons_key_moved_acts_at_once() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = hosted(&mut renderer);
+    // The person's Down, which the host's session took.
+    let down = commands(&["stop", "abort"]);
+    gate.replace_document_focused_by(down, Some("abort"), FocusCause::Person)
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(cursor_selected(&renderer, "abort"), Some(true));
+    assert!(gate.can_act_on_choice());
+    assert!(selects(gate.handle(RasterKey::Activate), "abort"));
+}
+
+#[test]
+fn a_host_focus_a_revision_keeps_on_the_same_choice_has_not_moved() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = hosted(&mut renderer);
+    // A revision that keeps Stop, the host's selection, and enables Reset.
+    let revised = commands(&["stop", "reset", "abort"]);
+    gate.replace_document_focused_by(revised, Some("stop"), FocusCause::Revision)
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(cursor_selected(&renderer, "stop"), Some(true));
+    assert!(gate.can_act_on_choice());
+    assert!(selects(gate.handle(RasterKey::Activate), "stop"));
+}
+
+#[test]
+fn a_revision_moving_the_cursor_off_view_closes_enter_until_its_frame_is_presented() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, disks(30));
+    assert_eq!(gate.focused_choice(), Some("item-0"));
+    assert!(gate.can_act_on_choice());
+    // A revision reorders the disks: the cursor, kept by ID, is now last,
+    // below the fold. What the controller knows of the cursor's place is
+    // that of the old frame, so no key may act until the new one is on
+    // screen (`replace_document` closes the gate).
+    gate.replace_document(disks_in((0..30).rev()));
+    assert!(!gate.can_act());
+    assert!(!gate.can_act_on_choice());
+    assert!(!gate.reveal_focused_choice());
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Err(GateError::NotOnScreen)
+    );
+    // Drawn, not yet presented: still closed.
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Err(GateError::NotOnScreen)
+    );
+    gate.presented(token).unwrap();
+    // On screen, the scroll kept (KG-05): the cursor is hidden, so Enter
+    // reveals it first (KG-08a), and the host may not act (KG-08c).
+    assert_eq!(gate.focused_choice(), Some("item-0"));
+    assert_eq!(gate.page().unwrap().offset, 0);
+    assert!(renderer.targets().rect(Target::Row(29)).is_none());
+    assert!(!gate.can_act_on_choice());
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
+    present(&mut renderer, &mut gate);
+    assert!(renderer.targets().rect(Target::Row(29)).is_some());
+    assert!(selects(gate.handle(RasterKey::Activate), "item-0"));
 }
 
 /// Marks every listed choice as an action (MUI-051).

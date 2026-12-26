@@ -27,7 +27,7 @@ use manyui_core::{
 
 use super::{Builder, Direction, MarkKind, Op};
 use crate::font::Weight;
-use crate::style::Rgb;
+use crate::style::{Rgb, Scheme};
 use crate::DrawError;
 
 type Traits = [(String, TraitValue)];
@@ -74,6 +74,26 @@ fn tiers(traits: &Traits) -> Vec<&str> {
             })
             .collect(),
         _ => vec!["red", "amber", "green"],
+    }
+}
+
+/// The colour of a stack light's tier, by its name: red and amber are the
+/// scheme's error and warning, green, blue and white signal colours of the
+/// renderer's own, for a light or a dark background, so that no two named
+/// tiers look alike (a scheme's accent and focus are often both blue). The
+/// document names a tier, never a colour. An unknown tier is muted.
+fn tier_colour(tier: &str, s: Scheme) -> Rgb {
+    let light = s.background.luminance() >= 0.5;
+    match (tier, light) {
+        ("red", _) => s.error,
+        ("amber", _) => s.warning,
+        ("green", true) => Rgb(0, 128, 40),
+        ("green", false) => Rgb(80, 200, 110),
+        ("blue", true) => Rgb(0, 80, 200),
+        ("blue", false) => Rgb(100, 160, 255),
+        ("white", true) => Rgb(110, 116, 124),
+        ("white", false) => Rgb(236, 238, 241),
+        _ => s.muted,
     }
 }
 
@@ -861,8 +881,8 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
-    /// A stack light: one lamp per tier, top first, in the scheme colour
-    /// standing for its tier; filled when on, hatched when blinking, an
+    /// A stack light: one lamp per tier, top first, in its tier's colour
+    /// ([`tier_colour`]); filled when on, hatched when blinking, an
     /// outline when off; each tier's label beside it.
     fn stacklight(&mut self, traits: &Traits) -> Result<(), DrawError> {
         let (m, s) = (self.m, self.s);
@@ -872,13 +892,7 @@ impl Builder<'_, '_> {
         let (w, h) = (self.px(48.0), self.px(24.0));
         let b = m.ring;
         for (index, tier) in tiers.iter().enumerate() {
-            let colour = match *tier {
-                "red" => s.error,
-                "amber" => s.warning,
-                "green" => s.accent,
-                "blue" => s.focus,
-                _ => s.muted,
-            };
+            let colour = tier_colour(tier, s);
             let state = match states.get(index) {
                 Some(TraitValue::Text(state)) => state.as_str(),
                 _ => "off",
@@ -1014,6 +1028,47 @@ mod tests {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), value.clone()))
             .collect()
+    }
+
+    /// The hue of `c`, in degrees.
+    fn hue(c: Rgb) -> f64 {
+        let (r, g, b) = (f64::from(c.0), f64::from(c.1), f64::from(c.2));
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        if max == min {
+            return 0.0;
+        }
+        let h = if max == r {
+            (g - b) / (max - min)
+        } else if max == g {
+            2.0 + (b - r) / (max - min)
+        } else {
+            4.0 + (r - g) / (max - min)
+        };
+        (h * 60.0).rem_euclid(360.0)
+    }
+
+    #[test]
+    fn the_five_stack_light_tiers_have_five_distinct_colours() {
+        for s in [Scheme::light(), Scheme::dark()] {
+            let colours: Vec<Rgb> = ["red", "amber", "green", "blue", "white"]
+                .iter()
+                .map(|tier| tier_colour(tier, s))
+                .collect();
+            for (i, a) in colours.iter().enumerate() {
+                for b in &colours[i + 1..] {
+                    assert_ne!(a, b, "{colours:?}");
+                }
+                // Each lamp's outline shows when it is off.
+                assert!(a.contrast(s.background) >= crate::style::MARK_CONTRAST);
+            }
+            // Green is green, never the scheme's accent or focus.
+            let green = colours[2];
+            assert!((90.0..=160.0).contains(&hue(green)), "{green:?}");
+            assert!(green.1 > green.0 && green.1 > green.2);
+            assert_ne!(green, s.accent);
+            assert_ne!(colours[3], green);
+            assert_eq!(tier_colour("violet", s), s.muted);
+        }
     }
 
     #[test]

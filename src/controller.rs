@@ -34,6 +34,19 @@
 //! apart: in the list they move together; Tab moves the focus to the
 //! buttons (Back, then OK) and the selection stays.
 //!
+//! # Show, then act (KG-08a, KG-08c, KG-08d)
+//!
+//! Enter and OK act on the list's cursor only where the person has seen
+//! it. When the frame on screen did not draw the cursor's row whole in
+//! view, or a revision moved the cursor to another choice by itself (the
+//! one it was on became unavailable or was removed), the first Enter or OK
+//! only shows it, gives [`RasterOutcome::Continue`] and acts on nothing;
+//! the next press, once a frame shows it, acts. The person's own
+//! navigation (the arrows outside a text entry, Tab and Shift+Tab, the
+//! line and page keys, Home and End outside a text entry, a press or a
+//! click on a choice) acknowledges a moved cursor. A host that acts on
+//! Enter itself asks [`crate::HostActivation`] instead.
+//!
 //! # Pointer
 //!
 //! A press on a target is [`RasterKey::Point`]: it focuses it, a
@@ -76,7 +89,7 @@ use manyui_core::{
     CaretMove, Document, EntryIntent, ItemAction, ItemIntent, ListFocus, ListKey, Screen, Select,
     TextEdit, TileFocus, TileKey, Widget,
 };
-use manyui_gate::{Controller, FocusRefused, KeyKind, StaleScreen};
+use manyui_gate::{Controller, FocusCause, FocusRefused, KeyKind, StaleScreen};
 
 use crate::canvas::PixelRect;
 use crate::drawing::DrawingArea;
@@ -198,6 +211,13 @@ pub enum RasterKey {
     /// which never lends its controller out, send it after each new
     /// revision of the screen is presented and before the next key.
     ReleaseHeld,
+    /// Show the list's cursor and act on nothing (KG-08c): scroll it into
+    /// view when the frame on screen did not draw its row whole in view,
+    /// and acknowledge it when a revision moved it there (KG-08d). Gives
+    /// [`RasterOutcome::Continue`], a navigation. A host that acts on
+    /// Enter itself sends it through
+    /// [`crate::HostActivation::reveal_focused_choice`].
+    ShowCursor,
 }
 
 /// What a key gave. More variants may come: match with a wildcard arm.
@@ -235,6 +255,12 @@ pub struct RasterPage {
     pub visible: u32,
     /// One line of body text, the step of `LineUp` and `LineDown`.
     pub line: u32,
+    /// The list's cursor is not seen where it is: this frame did not draw
+    /// its row whole in view (KG-08a), or a revision moved it there and no
+    /// key of the person's has acknowledged it since (KG-08d). Enter or OK
+    /// then only shows it; a host that acts on Enter itself must not act
+    /// (KG-08c, [`crate::HostActivation`]).
+    pub cursor_unseen: bool,
 }
 
 /// Where the focus is.
@@ -439,8 +465,23 @@ pub struct RasterController {
     page: Option<RasterPage>,
     /// Rows a page key moves in a tree or table.
     page_rows: u64,
-    /// Focus moved since the last draw: the next draw scrolls it into view.
+    /// A key moved the focus or acted on it since the last draw: the next
+    /// draw scrolls it into view. A new screen starts without it, at the
+    /// top, so its heading and state are seen first.
     reveal: bool,
+    /// The next draw scrolls the list's cursor into view rather than the
+    /// focus: Enter or OK would act on it from another zone.
+    reveal_cursor: bool,
+    /// The frame laid out with this state drew the list's cursor as a row
+    /// not whole in view: Enter or OK then shows it first (MUI-029's rule
+    /// for list rows, the owner, 2026-12-26).
+    cursor_hidden: bool,
+    /// A revision moved the list's cursor to another choice by itself (the
+    /// one it was on became unavailable or was removed, or there was none),
+    /// and no key of the person's has acknowledged it since: Enter or OK
+    /// then only confirms where it went, and the dot is not drawn until
+    /// then (KG-08d, the owner, 2026-12-26).
+    cursor_moved: bool,
     /// The enabled text entries, body then footer, in document order.
     entries: Vec<EntryFocus>,
     /// Each text entry's scroll as the last frame laid out with this state
@@ -453,6 +494,53 @@ pub struct RasterController {
     edits_in_flight: u32,
     /// The one key held while edits are in flight.
     held: Option<RasterKey>,
+}
+
+/// Whether Enter or OK in `zone` acts on the list's cursor `cursor`, a
+/// choice ID of `document`: in the list always; on OK and in a text entry,
+/// where Enter is the screen's, only when the cursor is an option, since an
+/// action (MUI-051) acts only from the list itself; from Back, or a tree,
+/// table or tiles, never. Never either while `moved`: a revision moved the
+/// cursor there and no key of the person's has acknowledged it, so that
+/// Enter or OK only confirms it (KG-08d). The one rule for what activation
+/// picks, for the radio dot that marks the cursor and for the
+/// accessibility tree's selected row, so that the three agree (the owner,
+/// 2026-12-26). A cursor not drawn whole in view is still picked: Enter or
+/// OK scrolls to it first (KG-08a), and its dot is drawn where it is.
+pub(crate) fn picks_cursor(document: &Document, zone: Zone, cursor: &str, moved: bool) -> bool {
+    !moved
+        && match zone {
+            Zone::Choices => true,
+            Zone::Ok | Zone::Entry(_) => !document.is_action(cursor),
+            Zone::Back | Zone::Collection(_) => false,
+        }
+}
+
+/// Whether `key` is the person's own navigation, which acknowledges a
+/// list's cursor that a revision moved (KG-08d): the arrows, Tab and
+/// Shift+Tab, the line and page keys, Home and End, and a press or a click
+/// on a choice. In a text entry the arrows, Home and End move its caret,
+/// which is an edit, not a look at the list. Enter, OK and edits never
+/// acknowledge it.
+fn acknowledges(zone: Zone, key: &RasterKey) -> bool {
+    match key {
+        RasterKey::PreviousZone
+        | RasterKey::NextZone
+        | RasterKey::LineUp
+        | RasterKey::LineDown
+        | RasterKey::PageUp
+        | RasterKey::PageDown => true,
+        RasterKey::Previous
+        | RasterKey::Next
+        | RasterKey::Left
+        | RasterKey::Right
+        | RasterKey::Top
+        | RasterKey::Bottom => !matches!(zone, Zone::Entry(_)),
+        RasterKey::Point(target) | RasterKey::Press(target) => {
+            matches!(target, Target::Row(_) | Target::Button(_))
+        }
+        _ => false,
+    }
 }
 
 fn first_enabled(screen: &Screen) -> Option<usize> {
@@ -469,7 +557,8 @@ pub(crate) fn chrome(document: &Document) -> (bool, bool) {
 impl RasterController {
     /// The document may be a new revision of this screen: keep the
     /// selected choice by ID when it is still enabled, else the first
-    /// enabled one; keep the focus on OK or Back while the screen has it.
+    /// enabled one, which the person has not chosen (KG-08d); keep the
+    /// focus on OK or Back while the screen has it.
     /// Rows and tiles follow a new revision as the core says (MUI-027),
     /// and are not activated until a frame draws them. A focused text
     /// entry keeps the focus by ID while it is enabled; a new revision is
@@ -505,13 +594,24 @@ impl RasterController {
         if screen == self.screen {
             return;
         }
-        let kept = self.focused_choice().and_then(|id| {
+        let before = self.focused_choice().map(str::to_owned);
+        let kept = before.as_deref().and_then(|id| {
             screen
                 .choices
                 .iter()
                 .position(|choice| choice.id == id && choice.enabled)
         });
         self.selected = kept.or_else(|| first_enabled(&screen));
+        // The revision, not the person, put the cursor on another choice:
+        // Enter or OK confirms it before acting on it (KG-08d). A cursor
+        // kept by ID, even one moved to another row, is the person's.
+        let after = self
+            .selected
+            .and_then(|index| screen.choices.get(index))
+            .map(|choice| choice.id.as_str());
+        if after != before.as_deref() {
+            self.cursor_moved = after.is_some();
+        }
         self.screen = screen;
     }
 
@@ -557,6 +657,18 @@ impl RasterController {
 
     pub(crate) fn reveal(&self) -> bool {
         self.reveal
+    }
+
+    /// Whether the next draw scrolls the list's cursor into view, rather
+    /// than the focus.
+    pub(crate) fn reveal_cursor(&self) -> bool {
+        self.reveal_cursor
+    }
+
+    /// Whether a revision moved the list's cursor and no key of the
+    /// person's has acknowledged it since (KG-08d).
+    pub(crate) fn cursor_moved(&self) -> bool {
+        self.cursor_moved
     }
 
     /// The widget ID of the focused text entry (MUI-048), or `None`.
@@ -650,14 +762,17 @@ impl RasterController {
         }
     }
 
-    /// Record what a draw laid out, with the offset it used, and whether it
+    /// Record what a draw laid out, with the offset it used, whether it
     /// drew the focused row or tile whole, in view: only then may it be
-    /// activated.
-    pub(crate) fn laid_out(&mut self, page: RasterPage, in_view: bool) {
+    /// activated, and whether it drew the list's cursor as a row not whole
+    /// in view: then Enter or OK shows it first.
+    pub(crate) fn laid_out(&mut self, page: RasterPage, in_view: bool, cursor_hidden: bool) {
         self.offset = page.offset;
         self.page = Some(page);
         self.reveal = false;
+        self.reveal_cursor = false;
         self.in_view = in_view;
+        self.cursor_hidden = cursor_hidden;
         if in_view {
             if let Zone::Collection(c) = self.zone {
                 if let Some(collection) = self.collections.get_mut(c) {
@@ -762,15 +877,28 @@ impl RasterController {
             // In a text entry, the screen's Enter: as OK when the screen
             // draws it, else as Enter in the list.
             Zone::Choices | Zone::Ok | Zone::Entry(_) => {
-                if let Some(choice) = self
+                let cursor = self
                     .selected
                     .and_then(|index| self.screen.choices.get(index))
                     .filter(|choice| choice.enabled)
-                {
-                    return RasterOutcome::Select(Select {
-                        screen_id: self.screen.id.clone(),
-                        choice_id: choice.id.clone(),
-                    });
+                    .map(|choice| choice.id.clone());
+                if let Some(id) = cursor {
+                    if picks_cursor(document, self.zone, &id, self.cursor_moved) {
+                        if self.cursor_hidden {
+                            // Not drawn whole in view: show it first, and
+                            // act on the next press, once it is seen.
+                            return self.show_cursor();
+                        }
+                        return RasterOutcome::Select(Select {
+                            screen_id: self.screen.id.clone(),
+                            choice_id: id,
+                        });
+                    }
+                    if picks_cursor(document, self.zone, &id, false) {
+                        // A revision moved it there: this press only
+                        // confirms where it went, the next one acts.
+                        return self.show_cursor();
+                    }
                 }
                 let as_ok =
                     self.zone == Zone::Ok || (self.ok && matches!(self.zone, Zone::Entry(_)));
@@ -781,6 +909,19 @@ impl RasterController {
                 }
             }
         }
+    }
+
+    /// Show the list's cursor and act on nothing (KG-08a, KG-08c, KG-08d):
+    /// scroll it into view when the frame on screen did not draw its row
+    /// whole in view, and acknowledge it when a revision moved it there.
+    /// The next press, once a frame shows it, acts.
+    fn show_cursor(&mut self) -> RasterOutcome {
+        self.cursor_moved = false;
+        if self.cursor_hidden {
+            self.reveal = true;
+            self.reveal_cursor = true;
+        }
+        RasterOutcome::Continue
     }
 
     /// Focus `target`; `None` when this screen has no such enabled target,
@@ -975,6 +1116,9 @@ impl RasterController {
             }
             _ => return RasterOutcome::Continue,
         };
+        // Typing goes where the person can see it: a new screen opens at
+        // the top, so the first edit scrolls the entry into view.
+        self.reveal = true;
         self.entry_intent(document, at, edit)
     }
 
@@ -984,6 +1128,7 @@ impl RasterController {
             RasterKey::Cancel => return RasterOutcome::Cancel,
             RasterKey::Interrupt => return RasterOutcome::Interrupt,
             RasterKey::Activate => return self.activate(document),
+            RasterKey::ShowCursor => return self.show_cursor(),
             RasterKey::Point(target) => {
                 return self
                     .point(document, target)
@@ -1074,6 +1219,8 @@ impl Controller for RasterController {
         let entries = enabled_entries(document);
         // Focus starts in the first tree, table or tiles, the screen's
         // content, else in the first text entry, as in the text console.
+        // The screen still opens at the top: the focus is scrolled into
+        // view only once a key moves it or acts on it.
         let zone = if !collections.is_empty() {
             Zone::Collection(0)
         } else if !entries.is_empty() {
@@ -1094,7 +1241,10 @@ impl Controller for RasterController {
             offset: 0,
             page: None,
             page_rows: 1,
-            reveal: true,
+            reveal: false,
+            reveal_cursor: false,
+            cursor_hidden: false,
+            cursor_moved: false,
             entries,
             scrolls: Vec::new(),
             edits_in_flight: 0,
@@ -1136,6 +1286,9 @@ impl Controller for RasterController {
         } else if self.holds(&key) {
             self.held = Some(key);
             return Ok(RasterOutcome::Continue);
+        }
+        if acknowledges(self.zone, &key) {
+            self.cursor_moved = false;
         }
         let outcome = self.handle_key(document, key);
         self.sync_index(document);
@@ -1180,14 +1333,35 @@ impl Controller for RasterController {
             .map(|choice| choice.id.as_str())
     }
 
+    /// The host's focus, as one the person chose:
+    /// [`Self::set_focused_choice_by`] with [`FocusCause::Person`], so that
+    /// it acknowledges a cursor a revision moved. The gate calls it only
+    /// for a new screen ([`manyui_gate::ControllerGate::new_focused`], or
+    /// another screen ID), where nothing moved.
     fn set_focused_choice(
         &mut self,
         document: &Document,
         id: Option<&str>,
     ) -> Result<(), FocusRefused> {
+        self.set_focused_choice_by(document, id, FocusCause::Person)
+    }
+
+    /// The host's focus on the screen on display, with why it changed
+    /// (KG-08d): [`FocusCause::Person`] acknowledges the cursor; any other
+    /// cause, [`FocusCause::Revision`] included, follows the rule of a new
+    /// revision: a focus on another choice than the cursor before is one
+    /// the person never chose, so Enter or OK only confirms it, and the
+    /// same choice keeps the cursor as it was.
+    fn set_focused_choice_by(
+        &mut self,
+        document: &Document,
+        id: Option<&str>,
+        cause: FocusCause,
+    ) -> Result<(), FocusRefused> {
         if document.screen_id() != self.screen.id {
             return Err(FocusRefused);
         }
+        let before = self.focused_choice().map(str::to_owned);
         let screen = document.choice_screen();
         let selected = match id {
             None => None,
@@ -1201,11 +1375,24 @@ impl Controller for RasterController {
         };
         self.screen = screen;
         self.selected = selected;
+        let after = self.focused_choice();
+        let moved = match cause {
+            FocusCause::Person => false,
+            // A revision, or a cause this version does not know: the safe
+            // side.
+            _ if after != before.as_deref() => after.is_some(),
+            _ => self.cursor_moved,
+        };
+        self.cursor_moved = moved;
         (self.ok, self.back) = chrome(document);
         if !self.has(self.zone) {
             self.zone = Zone::Choices;
         }
-        self.reveal = true;
+        // The host's focus on a screen already drawn follows its key, so
+        // it is scrolled into view; a new screen still opens at the top.
+        if self.page.is_some() {
+            self.reveal = true;
+        }
         Ok(())
     }
 }
@@ -1554,7 +1741,9 @@ mod tests {
                 max_offset: 50,
                 visible: 40,
                 line: 20,
+                cursor_unseen: false,
             },
+            false,
             false,
         );
         c.handle(&doc, RasterKey::Next).unwrap();

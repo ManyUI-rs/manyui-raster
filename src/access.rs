@@ -41,7 +41,7 @@ use manyui_core::{
     Widget,
 };
 
-use crate::controller::{collections, text_entries, Target};
+use crate::controller::{collections, picks_cursor, text_entries, Target, Zone};
 use crate::layout::{Plan, PlanBox, PlanTarget};
 use crate::RasterPage;
 
@@ -62,7 +62,8 @@ pub enum Role {
     Link,
     /// A choice drawn as a button, or OK, or Back.
     Button,
-    /// A choice drawn as a list row: selectable, one selected.
+    /// A choice drawn as a list row: selectable, the list's cursor selected
+    /// whenever Enter or OK would act on it, none otherwise.
     ListItem,
     /// A progress bar, with its amount as value.
     Progress,
@@ -144,7 +145,8 @@ pub struct AccessNode {
     pub offscreen: bool,
     /// The controller's focus as this frame drew it.
     pub focused: bool,
-    /// The focused row of a tree or table, the selected tile or choice.
+    /// The focused row of a tree or table, the selected tile, or the
+    /// list's cursor whenever Enter or OK would act on it.
     pub selected: Option<bool>,
     /// An expandable tree row: whether it is expanded.
     pub expanded: Option<bool>,
@@ -259,8 +261,13 @@ pub(crate) struct Frame<'a> {
     pub focus: Option<Target>,
     /// The focused row or selected tile of each tree, table or tiles.
     pub items: Vec<Option<String>>,
-    /// The selected choice.
+    /// The selected choice: the list's cursor.
     pub selected: Option<String>,
+    /// The zone with the focus: whether Enter or OK acts on the cursor.
+    pub zone: Zone,
+    /// A revision moved the cursor and no key of the person's has
+    /// acknowledged it: Enter or OK does not act on it yet (KG-08d).
+    pub cursor_moved: bool,
     pub canvas: (u32, u32),
     /// The product name in the header, if drawn.
     pub product: Option<&'a str>,
@@ -646,7 +653,13 @@ impl TreeBuilder<'_, '_> {
         let mut node = AccessNode::new(format!("choice:{id}"), role, label.to_owned());
         node.disabled = !enabled;
         if !button {
-            node.selected = Some(self.frame.selected.as_deref() == Some(id));
+            // As drawn: the list's cursor is selected whenever Enter or OK
+            // would act on it, so that a list nothing acts on from where the
+            // focus is announces no option as chosen, nor a cursor a
+            // revision moved before a press confirms it (KG-08d).
+            let frame = self.frame;
+            let marked = picks_cursor(frame.document, frame.zone, id, frame.cursor_moved);
+            node.selected = Some(marked && self.frame.selected.as_deref() == Some(id));
             node.position = index.map(|i| (i + 1, self.choices.len()));
         }
         if enabled {
