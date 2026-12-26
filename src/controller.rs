@@ -439,7 +439,9 @@ pub struct RasterController {
     page: Option<RasterPage>,
     /// Rows a page key moves in a tree or table.
     page_rows: u64,
-    /// Focus moved since the last draw: the next draw scrolls it into view.
+    /// A key moved the focus or acted on it since the last draw: the next
+    /// draw scrolls it into view. A new screen starts without it, at the
+    /// top, so its heading and state are seen first.
     reveal: bool,
     /// The enabled text entries, body then footer, in document order.
     entries: Vec<EntryFocus>,
@@ -975,6 +977,9 @@ impl RasterController {
             }
             _ => return RasterOutcome::Continue,
         };
+        // Typing goes where the person can see it: a new screen opens at
+        // the top, so the first edit scrolls the entry into view.
+        self.reveal = true;
         self.entry_intent(document, at, edit)
     }
 
@@ -1074,6 +1079,8 @@ impl Controller for RasterController {
         let entries = enabled_entries(document);
         // Focus starts in the first tree, table or tiles, the screen's
         // content, else in the first text entry, as in the text console.
+        // The screen still opens at the top: the focus is scrolled into
+        // view only once a key moves it or acts on it.
         let zone = if !collections.is_empty() {
             Zone::Collection(0)
         } else if !entries.is_empty() {
@@ -1094,7 +1101,7 @@ impl Controller for RasterController {
             offset: 0,
             page: None,
             page_rows: 1,
-            reveal: true,
+            reveal: false,
             entries,
             scrolls: Vec::new(),
             edits_in_flight: 0,
@@ -1205,7 +1212,11 @@ impl Controller for RasterController {
         if !self.has(self.zone) {
             self.zone = Zone::Choices;
         }
-        self.reveal = true;
+        // The host's focus on a screen already drawn follows its key, so
+        // it is scrolled into view; a new screen still opens at the top.
+        if self.page.is_some() {
+            self.reveal = true;
+        }
         Ok(())
     }
 }

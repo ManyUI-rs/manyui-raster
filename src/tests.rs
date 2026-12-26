@@ -338,6 +338,24 @@ fn the_focused_row_is_scrolled_into_view() {
     assert_eq!(gate.focused_choice(), Some("item-29"));
 }
 
+#[test]
+fn the_hosts_focus_opens_a_new_screen_at_the_top_then_is_followed() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = ControllerGate::new_focused(disks(30), Some("item-29")).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    let first = gate.page().unwrap();
+    assert!(first.max_offset > 0);
+    assert_eq!(first.offset, 0);
+    assert_eq!(gate.focused_choice(), Some("item-29"));
+    // The host moves its focus on the screen drawn, after its key: the
+    // focus is scrolled into view.
+    gate.replace_document_focused(disks(30), Some("item-28")).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert!(gate.page().unwrap().offset > first.max_offset / 2);
+}
+
 /// Marks every listed choice as an action (MUI-051).
 fn actions(mut document: Document, ids: &[&str]) -> Document {
     for id in ids {

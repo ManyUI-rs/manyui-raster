@@ -264,10 +264,7 @@ fn through_the_gate_typing_is_taken_and_enter_waits_for_the_answers() {
     let mut gate = shown(&mut renderer, form(1, "ab"));
     // Two edits before the next frame: both taken, as navigation, and
     // Enter is held rather than refused as an unseen focus.
-    assert!(matches!(
-        gate.handle(insert("c")),
-        Ok(RasterOutcome::Entry(_))
-    ));
+    assert!(matches!(gate.handle(insert("c")), Ok(RasterOutcome::Entry(_))));
     assert!(matches!(
         gate.handle(insert("d")),
         Ok(RasterOutcome::Entry(_))
@@ -469,4 +466,86 @@ fn the_accessibility_node_gives_the_label_value_error_and_caret() {
     assert!(off.disabled && !off.focused);
     assert!(!off.actions.focus && !off.actions.click);
     assert!(off.target.is_none());
+}
+
+/// A form whose text entry sits below the fold, after long paragraphs,
+/// then a choice under it, at this revision.
+fn long_form(revision: u64, value: &str) -> Document {
+    let mut children: Vec<Widget> = (0..40)
+        .map(|n| text(&format!("p{n}"), "A paragraph that pushes the entry down."))
+        .collect();
+    children.push(entry("host", value, true));
+    children.push(choice("ok"));
+    group("form", children).with_revision(revision)
+}
+
+/// Whether the entry `host` was drawn scrolled away in the frame on
+/// screen.
+fn entry_offscreen(renderer: &GraphicalRenderer) -> bool {
+    renderer.accessibility().get("widget:host").unwrap().offscreen
+}
+
+#[test]
+fn a_new_screen_opens_at_the_top_and_the_first_edit_reveals_its_entry() {
+    // The focus starts in the entry, but the screen is not scrolled to it:
+    // the heading and the state are seen first.
+    assert!(!RasterController::new(&long_form(1, "ab")).reveal());
+    let mut renderer = renderer();
+    let mut gate = shown(&mut renderer, long_form(1, "ab"));
+    let first = gate.page().unwrap();
+    assert!(first.max_offset > 0);
+    assert_eq!(first.offset, 0);
+    assert!(entry_offscreen(&renderer));
+    assert_eq!(renderer.accessibility().focus().unwrap().key, "widget:host");
+    // The first character typed scrolls the entry into view, with the
+    // host's answer.
+    assert!(matches!(gate.handle(insert("c")), Ok(RasterOutcome::Entry(_))));
+    gate.replace_document(long_form(2, "abc"));
+    present(&mut renderer, &mut gate);
+    assert!(gate.page().unwrap().offset > 0);
+    assert!(!entry_offscreen(&renderer));
+    // A caret move reveals it too, once scrolled away.
+    gate.handle(RasterKey::Top).unwrap();
+    gate.replace_document(long_form(3, "abc"));
+    present(&mut renderer, &mut gate);
+    for _ in 0..80 {
+        gate.handle(RasterKey::LineUp).unwrap();
+    }
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.page().unwrap().offset, 0);
+    gate.handle(RasterKey::Bottom).unwrap();
+    gate.replace_document(long_form(4, "abc"));
+    present(&mut renderer, &mut gate);
+    assert!(!entry_offscreen(&renderer));
+}
+
+#[test]
+fn tab_reveals_the_zone_it_moves_to() {
+    let mut renderer = renderer();
+    let mut gate = shown(&mut renderer, long_form(1, "ab"));
+    assert_eq!(gate.page().unwrap().offset, 0);
+    gate.handle(RasterKey::NextZone).unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), Some("ok"));
+    assert!(gate.page().unwrap().offset > 0);
+    let row = renderer.accessibility().get("choice:ok").unwrap();
+    assert!(row.focused && !row.offscreen);
+}
+
+#[test]
+fn a_new_revision_keeps_the_scroll() {
+    let mut renderer = renderer();
+    let mut gate = shown(&mut renderer, long_form(1, "ab"));
+    for _ in 0..3 {
+        gate.handle(RasterKey::LineDown).unwrap();
+    }
+    present(&mut renderer, &mut gate);
+    let scrolled = gate.page().unwrap().offset;
+    assert!(scrolled > 0);
+    // A revision that moves no focus neither jumps to the top nor to the
+    // focused entry.
+    gate.replace_document(long_form(2, "ab"));
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.page().unwrap().offset, scrolled);
+    assert!(entry_offscreen(&renderer));
 }
