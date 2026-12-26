@@ -321,6 +321,7 @@ mod tests {
             zone: Zone::Entry(0),
             collection: 0,
             item_focus: None,
+            cursor_row: None,
             row_height: None,
             tiles_h: 0,
             boxes: Vec::new(),

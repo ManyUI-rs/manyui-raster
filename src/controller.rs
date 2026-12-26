@@ -443,6 +443,13 @@ pub struct RasterController {
     /// draw scrolls it into view. A new screen starts without it, at the
     /// top, so its heading and state are seen first.
     reveal: bool,
+    /// The next draw scrolls the list's cursor into view rather than the
+    /// focus: Enter or OK would act on it from another zone.
+    reveal_cursor: bool,
+    /// The frame laid out with this state drew the list's cursor as a row
+    /// not whole in view: Enter or OK then shows it first (MUI-029's rule
+    /// for list rows, the owner, 2026-12-26).
+    cursor_hidden: bool,
     /// The enabled text entries, body then footer, in document order.
     entries: Vec<EntryFocus>,
     /// Each text entry's scroll as the last frame laid out with this state
@@ -455,6 +462,21 @@ pub struct RasterController {
     edits_in_flight: u32,
     /// The one key held while edits are in flight.
     held: Option<RasterKey>,
+}
+
+/// Whether Enter or OK in `zone` acts on the list's cursor `cursor`, a
+/// choice ID of `document`: in the list always; on OK and in a text entry,
+/// where Enter is the screen's, only when the cursor is an option, since an
+/// action (MUI-051) acts only from the list itself; from Back, or a tree,
+/// table or tiles, never. The one rule for what activation picks, for the
+/// radio dot that marks the cursor and for the accessibility tree's
+/// selected row, so that the three agree (the owner, 2026-12-26).
+pub(crate) fn picks_cursor(document: &Document, zone: Zone, cursor: &str) -> bool {
+    match zone {
+        Zone::Choices => true,
+        Zone::Ok | Zone::Entry(_) => !document.is_action(cursor),
+        Zone::Back | Zone::Collection(_) => false,
+    }
 }
 
 fn first_enabled(screen: &Screen) -> Option<usize> {
@@ -561,6 +583,12 @@ impl RasterController {
         self.reveal
     }
 
+    /// Whether the next draw scrolls the list's cursor into view, rather
+    /// than the focus.
+    pub(crate) fn reveal_cursor(&self) -> bool {
+        self.reveal_cursor
+    }
+
     /// The widget ID of the focused text entry (MUI-048), or `None`.
     ///
     /// This is the platform's switch for text input: while it names an
@@ -652,14 +680,17 @@ impl RasterController {
         }
     }
 
-    /// Record what a draw laid out, with the offset it used, and whether it
+    /// Record what a draw laid out, with the offset it used, whether it
     /// drew the focused row or tile whole, in view: only then may it be
-    /// activated.
-    pub(crate) fn laid_out(&mut self, page: RasterPage, in_view: bool) {
+    /// activated, and whether it drew the list's cursor as a row not whole
+    /// in view: then Enter or OK shows it first.
+    pub(crate) fn laid_out(&mut self, page: RasterPage, in_view: bool, cursor_hidden: bool) {
         self.offset = page.offset;
         self.page = Some(page);
         self.reveal = false;
+        self.reveal_cursor = false;
         self.in_view = in_view;
+        self.cursor_hidden = cursor_hidden;
         if in_view {
             if let Zone::Collection(c) = self.zone {
                 if let Some(collection) = self.collections.get_mut(c) {
@@ -767,8 +798,17 @@ impl RasterController {
                 if let Some(choice) = self
                     .selected
                     .and_then(|index| self.screen.choices.get(index))
-                    .filter(|choice| choice.enabled)
+                    .filter(|choice| {
+                        choice.enabled && picks_cursor(document, self.zone, &choice.id)
+                    })
                 {
+                    if self.cursor_hidden {
+                        // Not drawn whole in view: show it first, and act
+                        // on the next press, once it is seen.
+                        self.reveal = true;
+                        self.reveal_cursor = true;
+                        return RasterOutcome::Continue;
+                    }
                     return RasterOutcome::Select(Select {
                         screen_id: self.screen.id.clone(),
                         choice_id: choice.id.clone(),
@@ -1102,6 +1142,8 @@ impl Controller for RasterController {
             page: None,
             page_rows: 1,
             reveal: false,
+            reveal_cursor: false,
+            cursor_hidden: false,
             entries,
             scrolls: Vec::new(),
             edits_in_flight: 0,
@@ -1566,6 +1608,7 @@ mod tests {
                 visible: 40,
                 line: 20,
             },
+            false,
             false,
         );
         c.handle(&doc, RasterKey::Next).unwrap();

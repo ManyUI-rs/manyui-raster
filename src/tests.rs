@@ -390,19 +390,95 @@ fn dots(document: &Document, zone: controller::Zone) -> usize {
 }
 
 #[test]
-fn the_radio_dot_marks_the_cursor_only_while_the_list_has_the_focus() {
+fn the_radio_dot_marks_the_cursor_wherever_enter_or_ok_acts_on_it() {
+    use controller::Zone;
+    // Options confirmed by OK: the dot stays on the cursor while OK or a
+    // text entry has the focus, since Enter there picks it.
     let options = disks(3).with_ok().with_back();
-    // Four trailing actions are radio rows too, never buttons (MUI-051).
+    assert_eq!(dots(&options, Zone::Choices), 1);
+    assert_eq!(dots(&options, Zone::Ok), 1);
+    assert_eq!(dots(&options, Zone::Entry(0)), 1);
+    assert_eq!(dots(&options, Zone::Back), 0);
+    assert_eq!(dots(&options, Zone::Collection(0)), 0);
+    // Four trailing actions are radio rows, never buttons (MUI-051), and
+    // act only from the list: no dot anywhere else.
     let rows = actions(disks(4), &["item-0", "item-1", "item-2", "item-3"])
         .with_ok()
         .with_back();
     assert!(layout::buttons(&rows).is_empty());
-    for document in [options, rows] {
-        assert_eq!(dots(&document, controller::Zone::Choices), 1);
-        // OK or Back has the focus: every ring is empty, the cursor's too.
-        assert_eq!(dots(&document, controller::Zone::Ok), 0);
-        assert_eq!(dots(&document, controller::Zone::Back), 0);
+    assert_eq!(dots(&rows, Zone::Choices), 1);
+    for zone in [Zone::Ok, Zone::Entry(0), Zone::Back, Zone::Collection(0)] {
+        assert_eq!(dots(&rows, zone), 0, "{zone:?}");
     }
+}
+
+/// A long list whose cursor, set by the host, is below the fold of a new
+/// screen, drawn and presented.
+fn below_the_fold(renderer: &mut GraphicalRenderer, document: Document) -> ControllerGate {
+    let mut gate = ControllerGate::new_focused(document, Some("item-29")).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert_eq!(gate.page().unwrap().offset, 0);
+    assert!(renderer.targets().rect(Target::Row(29)).is_none());
+    gate
+}
+
+fn present(renderer: &mut GraphicalRenderer, gate: &mut ControllerGate) {
+    let token = renderer.draw(gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+}
+
+fn selects(outcome: Result<RasterOutcome, GateError>, id: &str) -> bool {
+    matches!(outcome, Ok(RasterOutcome::Select(select)) if select.choice_id == id)
+}
+
+#[test]
+fn enter_on_a_cursor_below_the_fold_reveals_it_then_acts() {
+    let all: Vec<String> = (0..30).map(|index| format!("item-{index}")).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    // An option row, as on Installer's disk screen, and an action row.
+    for document in [disks(30), actions(disks(30), &all)] {
+        let mut renderer = renderer(Style::light());
+        let mut gate = below_the_fold(&mut renderer, document);
+        // The first Enter only scrolls the cursor into view: no intent.
+        assert_eq!(gate.handle(RasterKey::Activate), Ok(RasterOutcome::Continue));
+        present(&mut renderer, &mut gate);
+        assert!(gate.page().unwrap().offset > 0);
+        let row = renderer.targets().rect(Target::Row(29)).unwrap();
+        assert!(row.height > 0);
+        // Seen: the next Enter acts on it.
+        assert!(selects(gate.handle(RasterKey::Activate), "item-29"));
+    }
+}
+
+#[test]
+fn ok_on_an_option_below_the_fold_reveals_it_then_acts() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = below_the_fold(&mut renderer, disks(30).with_ok());
+    gate.handle(RasterKey::NextZone).unwrap();
+    present(&mut renderer, &mut gate);
+    // OK is pinned: focusing it scrolls nothing.
+    assert_eq!(gate.page().unwrap().offset, 0);
+    assert_eq!(gate.handle(RasterKey::Activate), Ok(RasterOutcome::Continue));
+    present(&mut renderer, &mut gate);
+    assert!(gate.page().unwrap().offset > 0);
+    assert!(renderer.targets().rect(Target::Row(29)).is_some());
+    assert!(selects(gate.handle(RasterKey::Activate), "item-29"));
+}
+
+#[test]
+fn ok_never_acts_on_an_action_row() {
+    let all: Vec<String> = (0..30).map(|index| format!("item-{index}")).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let mut renderer = renderer(Style::light());
+    let document = actions(disks(30), &all).with_ok();
+    let mut gate = below_the_fold(&mut renderer, document);
+    gate.handle(RasterKey::NextZone).unwrap();
+    present(&mut renderer, &mut gate);
+    // Commands act only from their list: OK neither acts nor scrolls.
+    assert_eq!(gate.handle(RasterKey::Activate), Ok(RasterOutcome::Continue));
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.page().unwrap().offset, 0);
 }
 
 /// Marks every listed choice as an action (MUI-051).

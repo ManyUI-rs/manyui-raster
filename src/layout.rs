@@ -334,6 +334,10 @@ pub(crate) struct Plan {
     /// the focus, in content coordinates: `top..bottom`. Activation needs it
     /// whole in view.
     pub item_focus: Option<(i32, i32)>,
+    /// The list's cursor drawn as a row, whatever has the focus, in content
+    /// coordinates: `top..bottom`. Enter and OK act on it only once it is
+    /// drawn whole in view.
+    pub cursor_row: Option<(i32, i32)>,
     /// The height of a tree or table row, when there is one: a page key
     /// moves as many rows as the content area shows.
     pub row_height: Option<i32>,
@@ -528,6 +532,7 @@ struct Builder<'a, 'l> {
     /// The next tree, table or tiles' index, in document order.
     collection: usize,
     item_focus: Option<(i32, i32)>,
+    cursor_row: Option<(i32, i32)>,
     row_height: Option<i32>,
     /// The tiles' area height.
     tiles_h: i32,
@@ -1004,14 +1009,23 @@ impl Builder<'_, '_> {
             self.x + self.w - m.unit - text_x,
         )?;
         let height = lines.len() as i32 * m.body_line.height + m.unit;
-        // The dot marks the list's cursor only while the list has the
-        // focus: otherwise every ring is empty, so that the first enabled
-        // choice, selected by default, never reads as the current option.
-        let (fill, colour, mark, mark_colour) = match (choice.enabled, focused) {
-            (true, true) => (Some(s.accent), s.on_accent, MarkKind::RingDot, s.on_accent),
-            (true, false) => (Some(s.surface), s.text, MarkKind::Ring, s.text),
-            (false, _) => (None, s.muted, MarkKind::Ring, s.muted),
+        // The dot marks the list's cursor whenever Enter or OK would act on
+        // it: in the list, and an option from OK or a text entry. Where
+        // nothing acts on it (from Back, a tree, table or tiles, or an
+        // action from outside the list), every ring is empty, so that the
+        // first enabled choice, the cursor by default, never reads as the
+        // current option (the owner, 2026-12-26).
+        let marked =
+            selected && crate::controller::picks_cursor(self.document, self.zone, &choice.id);
+        let (fill, colour, mark, mark_colour) = match (choice.enabled, focused, marked) {
+            (true, true, _) => (Some(s.accent), s.on_accent, MarkKind::RingDot, s.on_accent),
+            (true, false, true) => (Some(s.surface), s.text, MarkKind::RingDot, s.accent),
+            (true, false, false) => (Some(s.surface), s.text, MarkKind::Ring, s.text),
+            (false, _, _) => (None, s.muted, MarkKind::Ring, s.muted),
         };
+        if selected {
+            self.cursor_row = Some((self.y, self.y + height));
+        }
         let index = self.choice_ids.iter().position(|id| *id == choice.id);
         if let Some(index) = index.filter(|_| choice.enabled) {
             self.targets.push(PlanTarget {
@@ -1363,6 +1377,7 @@ pub(crate) fn plan<'f>(
         zone: focus.zone,
         collection: 0,
         item_focus: None,
+        cursor_row: None,
         row_height: None,
         tiles_h,
         boxes: Vec::new(),
@@ -1621,6 +1636,7 @@ pub(crate) fn plan<'f>(
         content_height,
         focus: builder.focus,
         item_focus: builder.item_focus,
+        cursor_row: builder.cursor_row,
         row_height: builder.row_height,
         column: (column_x, column_w),
         targets: builder.targets,

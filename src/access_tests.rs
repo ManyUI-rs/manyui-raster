@@ -213,12 +213,12 @@ fn choices_are_selectable_items_and_the_focus_follows_the_controller() {
 }
 
 #[test]
-fn an_unfocused_list_announces_no_choice_as_selected() {
+fn the_cursor_is_selected_only_where_enter_or_ok_acts_on_it() {
     let mut renderer = renderer(Style::light());
-    let mut gate = shown(&mut renderer, form());
+    let mut gate = shown(&mut renderer, form().with_ok());
     assert_eq!(node(renderer.accessibility(), "choice:a").selected, Some(true));
-    // Back has the focus: the list's cursor is no longer selected, as its
-    // ring is drawn empty.
+    // Back has the focus: nothing acts on the list's cursor, so no row is
+    // selected, as its ring is drawn empty.
     gate.handle(RasterKey::NextZone).unwrap();
     present(&mut renderer, &mut gate);
     let tree = renderer.accessibility();
@@ -226,12 +226,37 @@ fn an_unfocused_list_announces_no_choice_as_selected() {
     for key in ["choice:a", "choice:off", "choice:b"] {
         assert_eq!(node(tree, key).selected, Some(false), "{key}");
     }
-    // Back on the list, the cursor is where it was, and selected again.
-    gate.handle(RasterKey::PreviousZone).unwrap();
+    // OK has the focus: it confirms the cursor, which is selected again.
+    gate.handle(RasterKey::NextZone).unwrap();
     present(&mut renderer, &mut gate);
-    let a = node(renderer.accessibility(), "choice:a");
-    assert!(a.focused);
-    assert_eq!(a.selected, Some(true));
+    let tree = renderer.accessibility();
+    assert_eq!(tree.focus().unwrap().key, "manyui.ok");
+    assert_eq!(node(tree, "choice:a").selected, Some(true));
+    assert_eq!(node(tree, "choice:b").selected, Some(false));
+}
+
+#[test]
+fn action_rows_are_selected_only_while_their_list_has_the_focus() {
+    // Four trailing actions: radio rows, never buttons (MUI-051).
+    let ids = ["a", "b", "c", "d"];
+    let children = ids.iter().map(|id| choice(id, true)).collect();
+    let root = group("root", "", children);
+    let mut document = Document::new("commands".into(), "Line".into(), root)
+        .unwrap()
+        .with_ok();
+    for id in ids {
+        document = document.with_action(id).unwrap();
+    }
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, document);
+    assert_eq!(node(renderer.accessibility(), "choice:a").role, Role::ListItem);
+    assert_eq!(node(renderer.accessibility(), "choice:a").selected, Some(true));
+    // OK never acts on an action: no row is selected while it has the focus.
+    gate.handle(RasterKey::NextZone).unwrap();
+    present(&mut renderer, &mut gate);
+    let tree = renderer.accessibility();
+    assert_eq!(tree.focus().unwrap().key, "manyui.ok");
+    assert_eq!(node(tree, "choice:a").selected, Some(false));
 }
 
 fn tree_doc(revision: u64) -> Document {

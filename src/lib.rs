@@ -510,6 +510,7 @@ impl GraphicalRenderer {
                             .collect(),
                         selected: manyui_gate::Controller::focused_choice(controller)
                             .map(str::to_owned),
+                        zone: controller.zone(),
                         canvas: (self.canvas.width(), self.canvas.height()),
                         product: self.look.product.as_deref().filter(|p| !p.is_empty()),
                     });
@@ -746,8 +747,16 @@ impl GraphicalRenderer {
         let visible = (plan.area.1 - plan.area.0).max(0) as u32;
         let max_offset = (plan.content_height - (plan.area.1 - plan.area.0)).max(0) as u32;
         let mut offset = controller.offset().min(max_offset);
+        let ring = self.look.metrics.ring;
+        // Enter or OK showing the list's cursor before acting on it: the
+        // cursor's row, ringed as the focus is.
+        let target = if controller.reveal_cursor() {
+            plan.cursor_row.map(|(top, bottom)| (top - 2 * ring, bottom + 2 * ring))
+        } else {
+            plan.focus
+        };
         if controller.reveal() {
-            if let Some((top, bottom)) = plan.focus {
+            if let Some((top, bottom)) = target {
                 let (top, bottom) = (top.max(0) as u32, bottom.max(0) as u32);
                 if top < offset {
                     offset = top;
@@ -767,10 +776,15 @@ impl GraphicalRenderer {
         let in_view = plan.item_focus.is_some_and(|(top, bottom)| {
             top >= offset as i32 && bottom <= (offset + visible) as i32
         });
+        // The list's cursor drawn as a row not whole in view; a cursor drawn
+        // as a button is always in view.
+        let cursor_hidden = plan.cursor_row.is_some_and(|(top, bottom)| {
+            top < offset as i32 || bottom > (offset + visible) as i32
+        });
         if let Some(row) = plan.row_height.filter(|row| *row > 0) {
             controller.set_page_rows(u64::from(visible / row as u32));
         }
-        controller.laid_out(page, in_view);
+        controller.laid_out(page, in_view, cursor_hidden);
         Ok((plan, page))
     }
 }
