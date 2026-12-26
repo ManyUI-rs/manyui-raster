@@ -47,6 +47,20 @@
 //! click on a choice) acknowledges a moved cursor. A host that acts on
 //! Enter itself asks [`crate::HostActivation`] instead.
 //!
+//! # No focused choice (WCAG 2.1.1)
+//!
+//! A host may show a screen with no choice focused
+//! ([`manyui_gate::ControllerGate::new_focused`] with `None`). The list is
+//! still reached from the keyboard: in the list zone, the first Next
+//! (Down) puts the cursor on the first enabled choice and the first
+//! Previous (Up) on the last one, as the person's own move; without other
+//! zones, Tab and Shift+Tab do the same. With other zones, Tab or
+//! Shift+Tab into the list puts the cursor on its first enabled choice.
+//! Enter still acts only on a cursor a presented frame showed, so the key
+//! that puts the cursor there never acts by itself, and Enter or OK with
+//! no focused choice selects nothing. A screen without an enabled choice
+//! is unchanged: there, Previous and Next scroll.
+//!
 //! # Pointer
 //!
 //! A press on a target is [`RasterKey::Point`]: it focuses it, a
@@ -150,16 +164,20 @@ impl Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RasterKey {
     /// Focus the previous enabled choice or button, row or tile above, or
-    /// scroll one line without one (Up).
+    /// scroll one line without one (Up). In the list with no focused
+    /// choice, focus its last enabled choice.
     Previous,
     /// Focus the next enabled choice or button, row or tile below, or
-    /// scroll one line without one (Down).
+    /// scroll one line without one (Down). In the list with no focused
+    /// choice, focus its first enabled choice.
     Next,
     /// The previous zone (Shift+Tab): a tree, table or tiles, the list,
-    /// Back, OK. As `Previous` on a screen without any but the list.
+    /// Back, OK. As `Previous` on a screen without any but the list. Into
+    /// the list with no focused choice, focus its first enabled choice.
     PreviousZone,
     /// The next zone (Tab). As `Next` on a screen without any but the
-    /// list.
+    /// list. Into the list with no focused choice, focus its first enabled
+    /// choice.
     NextZone,
     /// Tree: collapse the focused row, or go to its parent. Tiles: the
     /// tile on the left. Text entry: the caret one grapheme cluster left.
@@ -547,6 +565,10 @@ fn first_enabled(screen: &Screen) -> Option<usize> {
     screen.choices.iter().position(|choice| choice.enabled)
 }
 
+fn last_enabled(screen: &Screen) -> Option<usize> {
+    screen.choices.iter().rposition(|choice| choice.enabled)
+}
+
 /// Whether `document` draws OK and Back: OK on a screen marked `with_ok()`
 /// that has no actions of its own drawn as buttons.
 pub(crate) fn chrome(document: &Document) -> (bool, bool) {
@@ -793,20 +815,22 @@ impl RasterController {
         }
     }
 
+    /// Move the list's cursor to the next or previous enabled choice. With
+    /// no focused choice (the host's `None`), the first step goes to the
+    /// first enabled choice, or back to the last one: the person's own
+    /// move, so Enter acts on it once a frame shows it.
     fn step(&mut self, forward: bool) {
-        let Some(current) = self.selected else {
-            return;
-        };
         let enabled = |index: &usize| {
             self.screen
                 .choices
                 .get(*index)
                 .is_some_and(|choice| choice.enabled)
         };
-        let next = if forward {
-            (current + 1..self.screen.choices.len()).find(enabled)
-        } else {
-            (0..current).rev().find(enabled)
+        let next = match self.selected {
+            None if forward => first_enabled(&self.screen),
+            None => last_enabled(&self.screen),
+            Some(current) if forward => (current + 1..self.screen.choices.len()).find(enabled),
+            Some(current) => (0..current).rev().find(enabled),
         };
         if let Some(next) = next {
             self.selected = Some(next);
@@ -825,24 +849,29 @@ impl RasterController {
     }
 
     /// Move to the previous or next zone. Returns whether it moved. The
-    /// list is skipped when it has nothing to focus.
+    /// list is skipped when it has no enabled choice. Entered with no
+    /// focused choice (the host's `None`), in either direction, it puts
+    /// the cursor on its first enabled choice, as the person's own move.
     fn change_zone(&mut self, forward: bool) -> bool {
         let order = self.zones();
         let Some(at) = order.iter().position(|zone| *zone == self.zone) else {
             return false;
         };
         let usable = |zone: &Zone| match zone {
-            Zone::Choices => self.selected.is_some(),
+            Zone::Choices => self.selected.is_some() || first_enabled(&self.screen).is_some(),
             other => self.has(*other),
         };
         let next = if forward {
-            order[at + 1..].iter().find(|zone| usable(zone))
+            order[at + 1..].iter().copied().find(|zone| usable(zone))
         } else {
-            order[..at].iter().rev().find(|zone| usable(zone))
+            order[..at].iter().rev().copied().find(|zone| usable(zone))
         };
         match next {
             Some(zone) => {
-                self.zone = *zone;
+                if zone == Zone::Choices && self.selected.is_none() {
+                    self.selected = first_enabled(&self.screen);
+                }
+                self.zone = zone;
                 self.reveal = true;
                 true
             }
@@ -1123,7 +1152,9 @@ impl RasterController {
     }
 
     fn handle_key(&mut self, document: &Document, key: RasterKey) -> RasterOutcome {
-        let has_focus = self.selected.is_some();
+        // A cursor to move, or one the first step puts on an enabled choice
+        // when no choice has the focus.
+        let has_focus = self.selected.is_some() || first_enabled(&self.screen).is_some();
         match key {
             RasterKey::Cancel => return RasterOutcome::Cancel,
             RasterKey::Interrupt => return RasterOutcome::Interrupt,
@@ -1774,6 +1805,162 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.handle(&other, RasterKey::Next), Err(StaleScreen));
+    }
+
+    /// A controller on `doc` with no focused choice, as the host's
+    /// `ControllerGate::new_focused(doc, None)` makes it.
+    fn unfocused(doc: &Document) -> RasterController {
+        let mut c = RasterController::new(doc);
+        c.set_focused_choice(doc, None).unwrap();
+        assert_eq!(c.focused_choice(), None);
+        c
+    }
+
+    #[test]
+    fn with_no_focused_choice_down_focuses_the_first_enabled_choice() {
+        let doc = document(&[("off", false), ("a", true), ("b", true), ("x", false)]);
+        for key in [RasterKey::Next, RasterKey::NextZone] {
+            let mut c = unfocused(&doc);
+            assert_eq!(c.handle(&doc, key.clone()), Ok(RasterOutcome::Continue));
+            assert_eq!(c.focused_choice(), Some("a"), "{key:?}");
+            assert_eq!(c.focus(), Some(Target::Row(1)));
+            // The person's own move, scrolled into view by the next draw:
+            // no revision moved it, so it needs no confirming press.
+            assert!(!c.cursor_moved());
+            assert!(c.reveal());
+            // Then Down moves along the list, as before.
+            c.handle(&doc, RasterKey::Next).unwrap();
+            assert_eq!(c.focused_choice(), Some("b"));
+        }
+    }
+
+    #[test]
+    fn with_no_focused_choice_up_focuses_the_last_enabled_choice() {
+        let doc = document(&[("off", false), ("a", true), ("b", true), ("x", false)]);
+        for key in [RasterKey::Previous, RasterKey::PreviousZone] {
+            let mut c = unfocused(&doc);
+            assert_eq!(c.handle(&doc, key.clone()), Ok(RasterOutcome::Continue));
+            assert_eq!(c.focused_choice(), Some("b"), "{key:?}");
+            assert_eq!(c.focus(), Some(Target::Row(2)));
+            assert!(!c.cursor_moved());
+            c.handle(&doc, RasterKey::Previous).unwrap();
+            assert_eq!(c.focused_choice(), Some("a"));
+        }
+    }
+
+    #[test]
+    fn with_no_focused_choice_enter_and_ok_never_select() {
+        let doc = document(&[("a", true), ("b", true)]).with_ok().with_back();
+        let mut c = unfocused(&doc);
+        assert_eq!(
+            c.handle(&doc, RasterKey::Activate),
+            Ok(RasterOutcome::Continue)
+        );
+        assert_eq!(c.focused_choice(), None);
+        // From the list, Tab goes to Back, then Down to OK: OK has no
+        // cursor to confirm either.
+        c.handle(&doc, RasterKey::NextZone).unwrap();
+        assert_eq!(c.focus(), Some(Target::Back));
+        c.handle(&doc, RasterKey::Next).unwrap();
+        assert_eq!(c.focus(), Some(Target::Ok));
+        assert_eq!(
+            c.handle(&doc, RasterKey::Activate),
+            Ok(RasterOutcome::Continue)
+        );
+        assert_eq!(
+            c.handle(&doc, RasterKey::Press(Target::Ok)),
+            Ok(RasterOutcome::Continue)
+        );
+        assert_eq!(c.focused_choice(), None);
+    }
+
+    #[test]
+    fn with_no_focused_choice_tab_into_the_list_focuses_its_first_enabled_choice() {
+        let entry = Widget::TextEntry {
+            id: "name".into(),
+            label: "Name".into(),
+            value: String::new(),
+            caret: 0,
+            max_length: 63,
+            enabled: true,
+            error: None,
+        };
+        let choice = |id: &str, enabled: bool| {
+            Widget::Choice(Choice {
+                id: id.into(),
+                label: id.into(),
+                enabled,
+            })
+        };
+        let doc = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: vec![
+                    entry,
+                    choice("off", false),
+                    choice("a", true),
+                    choice("b", true),
+                ],
+            },
+        )
+        .unwrap()
+        .with_back();
+        let mut c = unfocused(&doc);
+        assert_eq!(c.focused_entry(), Some("name"));
+        // Tab from the entry into the list.
+        c.handle(&doc, RasterKey::NextZone).unwrap();
+        assert_eq!(c.focus(), Some(Target::Row(1)));
+        assert_eq!(c.focused_choice(), Some("a"));
+        assert!(!c.cursor_moved());
+        // Shift+Tab from Back into the list: the same first enabled choice.
+        c.set_focused_choice(&doc, None).unwrap();
+        c.handle(&doc, RasterKey::NextZone).unwrap();
+        assert_eq!(c.focus(), Some(Target::Back));
+        assert_eq!(c.focused_choice(), None);
+        c.handle(&doc, RasterKey::PreviousZone).unwrap();
+        assert_eq!(c.focus(), Some(Target::Row(1)));
+        assert!(!c.cursor_moved());
+    }
+
+    #[test]
+    fn with_no_enabled_choice_the_keys_do_what_they_did() {
+        let doc = document(&[("off", false), ("gone", false)]);
+        let mut c = unfocused(&doc);
+        c.laid_out(
+            RasterPage {
+                offset: 0,
+                max_offset: 50,
+                visible: 40,
+                line: 20,
+                cursor_unseen: false,
+            },
+            false,
+            false,
+        );
+        // Down, Up and Tab scroll, as on a screen without choices.
+        c.handle(&doc, RasterKey::Next).unwrap();
+        assert_eq!(c.offset(), 20);
+        c.handle(&doc, RasterKey::Previous).unwrap();
+        assert_eq!(c.offset(), 0);
+        c.handle(&doc, RasterKey::NextZone).unwrap();
+        assert_eq!(c.offset(), 20);
+        assert_eq!(
+            c.handle(&doc, RasterKey::Activate),
+            Ok(RasterOutcome::Continue)
+        );
+        assert_eq!(c.focused_choice(), None);
+        assert_eq!(c.focus(), None);
+        // With Back and OK, Tab and Shift+Tab never enter the list.
+        let doc = doc.with_ok().with_back();
+        let mut c = unfocused(&doc);
+        c.handle(&doc, RasterKey::NextZone).unwrap();
+        assert_eq!(c.focus(), Some(Target::Back));
+        c.handle(&doc, RasterKey::PreviousZone).unwrap();
+        assert_eq!(c.focus(), Some(Target::Back));
+        assert_eq!(c.focused_choice(), None);
     }
 
     #[test]

@@ -700,6 +700,48 @@ fn a_host_focus_the_persons_key_moved_acts_at_once() {
 }
 
 #[test]
+fn with_no_focused_choice_down_reaches_the_list_and_enter_acts_once_shown() {
+    // The host shows the screen with no choice focused (DesktopApp's
+    // window): the list must still be reached from the keyboard (WCAG
+    // 2.1.1).
+    let mut renderer = renderer(Style::light());
+    let mut gate = ControllerGate::new_focused(disks(4), None).unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), None);
+    // Enter with no focused choice selects nothing.
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
+    // Down puts the cursor on the first enabled choice, the person's own
+    // move.
+    assert_eq!(gate.handle(RasterKey::Next), Ok(RasterOutcome::Continue));
+    assert_eq!(gate.focused_choice(), Some("item-0"));
+    // Enter right after does not act: no frame shows the cursor yet.
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Err(GateError::UnseenFocus)
+    );
+    present(&mut renderer, &mut gate);
+    // Shown, with its dot, and not a cursor a revision moved: the next
+    // Enter acts at once.
+    assert!(!gate.page().unwrap().cursor_unseen);
+    assert_eq!(cursor_selected(&renderer, "item-0"), Some(true));
+    assert!(gate.can_act_on_choice());
+    assert!(selects(gate.handle(RasterKey::Activate), "item-0"));
+    // Up from no focused choice goes to the last one.
+    let mut gate = ControllerGate::new_focused(disks(4), None).unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(
+        gate.handle(RasterKey::Previous),
+        Ok(RasterOutcome::Continue)
+    );
+    assert_eq!(gate.focused_choice(), Some("item-3"));
+    present(&mut renderer, &mut gate);
+    assert!(selects(gate.handle(RasterKey::Activate), "item-3"));
+}
+
+#[test]
 fn a_host_focus_a_revision_keeps_on_the_same_choice_has_not_moved() {
     let mut renderer = renderer(Style::light());
     let mut gate = hosted(&mut renderer);
