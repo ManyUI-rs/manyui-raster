@@ -31,6 +31,11 @@ fn screen(id: &str, children: Vec<Widget>, footer: Vec<Widget>) -> Document {
 }
 
 fn disks(count: usize) -> Document {
+    disks_in(0..count)
+}
+
+/// The disk screen with its disks `item-{index}` in `order`.
+fn disks_in(order: impl Iterator<Item = usize>) -> Document {
     let mut children = vec![
         Widget::Text {
             id: "intro".into(),
@@ -44,7 +49,7 @@ fn disks(count: usize) -> Document {
     children.push(Widget::Group {
         id: "list".into(),
         label: String::new(),
-        children: (0..count)
+        children: order
             .map(|index| {
                 choice(
                     &format!("item-{index}"),
@@ -633,6 +638,46 @@ fn a_host_acting_on_enter_itself_does_not_act_on_a_cursor_a_revision_moved() {
         .unwrap();
     present(&mut renderer, &mut gate);
     assert!(gate.can_act_on_choice());
+}
+
+#[test]
+fn a_revision_moving_the_cursor_off_view_closes_enter_until_its_frame_is_presented() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, disks(30));
+    assert_eq!(gate.focused_choice(), Some("item-0"));
+    assert!(gate.can_act_on_choice());
+    // A revision reorders the disks: the cursor, kept by ID, is now last,
+    // below the fold. What the controller knows of the cursor's place is
+    // that of the old frame, so no key may act until the new one is on
+    // screen (`replace_document` closes the gate).
+    gate.replace_document(disks_in((0..30).rev()));
+    assert!(!gate.can_act());
+    assert!(!gate.can_act_on_choice());
+    assert!(!gate.reveal_focused_choice());
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Err(GateError::NotOnScreen)
+    );
+    // Drawn, not yet presented: still closed.
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Err(GateError::NotOnScreen)
+    );
+    gate.presented(token).unwrap();
+    // On screen, the scroll kept (KG-05): the cursor is hidden, so Enter
+    // reveals it first (KG-08a), and the host may not act (KG-08c).
+    assert_eq!(gate.focused_choice(), Some("item-0"));
+    assert_eq!(gate.page().unwrap().offset, 0);
+    assert!(renderer.targets().rect(Target::Row(29)).is_none());
+    assert!(!gate.can_act_on_choice());
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
+    present(&mut renderer, &mut gate);
+    assert!(renderer.targets().rect(Target::Row(29)).is_some());
+    assert!(selects(gate.handle(RasterKey::Activate), "item-0"));
 }
 
 /// Marks every listed choice as an action (MUI-051).
