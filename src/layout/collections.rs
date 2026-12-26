@@ -28,6 +28,16 @@
 //!
 //! Text the font cannot draw anywhere in a row, header or label refuses
 //! the whole frame, as everywhere in this renderer.
+//!
+//! In a right-to-left document (UT-20), a tree or table is laid out as
+//! from the left, then mirrored whole with the widget: its first column on
+//! the right, `start` cells aligned right and `end` cells left, the dropped
+//! columns' count on the left, rows indented leftwards and a collapsed
+//! row's triangle pointing left. A cut cell keeps its ellipsis at the
+//! field's logical end (UT-21): on the left of a right-to-left name. Tiles
+//! keep the host's geometry, laid out for the area (MUI-037); only their
+//! labels start at each tile's right edge, and the text under them follows
+//! the direction.
 
 use manyui_core::{
     whole_escapes, Align, Column, Sort, SortDirection, TreeRow, Widget, Window, TILE_GRID,
@@ -245,6 +255,16 @@ impl Builder<'_, '_> {
             size,
             colour,
         });
+    }
+
+    /// Where `line` starts in the room `(x, w)`: at its left edge, or its
+    /// right edge in a right-to-left document (UT-20).
+    fn start_in(&self, (x, w): (i32, i32), line: &Line) -> i32 {
+        if self.rtl {
+            x + w - line.width.ceil() as i32
+        } else {
+            x
+        }
     }
 
     /// An outline `thickness` pixels wide inside the rectangle.
@@ -745,7 +765,8 @@ impl Builder<'_, '_> {
                     let line = line.or_else(|| Some(label_line).filter(|line| fits(line, room)));
                     if let Some(line) = line {
                         let top = y0 + sep + (band - line_h) / 2;
-                        self.text_op(line, (x0 + sep + label_pad, top), small, s.text);
+                        let x = self.start_in((x0 + sep + label_pad, room), &line);
+                        self.text_op(line, (x, top), small, s.text);
                     }
                 }
             } else {
@@ -762,14 +783,11 @@ impl Builder<'_, '_> {
                 let ink = text_on(fill);
                 let room = fw - 2 * label_pad;
                 if fh >= line_h + 2 * label_pad && fits(&label_line, room) {
-                    self.text_op(label_line, (x0 + label_pad, y0 + label_pad), small, ink);
+                    let x = self.start_in((x0 + label_pad, room), &label_line);
+                    self.text_op(label_line, (x, y0 + label_pad), small, ink);
                     if fh >= 2 * line_h + 2 * label_pad && fits(&detail_line, room) {
-                        self.text_op(
-                            detail_line,
-                            (x0 + label_pad, y0 + label_pad + line_h),
-                            small,
-                            ink,
-                        );
+                        let x = self.start_in((x0 + label_pad, room), &detail_line);
+                        self.text_op(detail_line, (x, y0 + label_pad + line_h), small, ink);
                     }
                 }
             }
@@ -818,7 +836,9 @@ impl Builder<'_, '_> {
                 .collect::<Result<Vec<_>, DrawError>>()?
                 .join("  ");
             if !text.is_empty() {
+                let mark = self.mark();
                 self.named(&text, None)?;
+                self.mirror_since(mark);
             }
         }
         Ok(())

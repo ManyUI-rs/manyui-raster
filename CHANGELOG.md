@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+### Right-to-left layout (MUI-057 stage 5, UT-20; the owner, 2026-12-26)
+
+A document whose base direction is `rtl` (`Document::with_dir`, `dir = "rtl"` in a template) is now laid out mirrored; before, only its text was shaped and ordered right to left, and the layout stayed left to right. Each widget is laid out as before, then mirrored about the content column, so that start and end swap; a text keeps its own order inside its line, and only where the line stands changes. A left-to-right document draws byte-identically: none of this applies to it, and its golden images are unchanged.
+
+- **Text blocks** (the title, texts, warnings, group labels, links, statuses, the header's product name and the footer's hints) end at the column's right edge. A warning's stripe and icon go on the right, and the header's logo stands at the column's right edge with the product name before it.
+- **Choice rows:** the radio mark on the right and the label to its left; the highlight and the focus ring are the same boxes. Checks and steps put their mark on the right too, and a masked field's dots grow from the right.
+- **Fields:** the label column on the right, the value column to its left. A value keeps its own direction inside (a version number, a host name stay left to right) and ends at the start of its column, its right edge.
+- **Trees and tables:** the columns run from the right, `start` cells aligned right and `end` cells left, the dropped columns' count (`+2`) on the left; tree rows indent leftwards, a collapsed row's triangle points left, and the expander is a pointer target where it is drawn. A cut cell keeps its ellipsis at the field's logical end (UT-21): on the left of a right-to-left name, on the right of a left-to-right one.
+- **Buttons:** at the bottom left of the column, in mirrored order, so that OK, the primary action, is leftmost and Back is on its right, as the platforms put them in right-to-left locales. The drawing order of the targets, Back then OK, is unchanged.
+- **The scroll bar** stands beside the column's start edge, on its left, mirrored as the rest; the KMS renderer's design (KG rules) says nothing of its side.
+- **A progress bar** fills from the right, its amount on the left: it is a widget of the text, not an instrument.
+- **Instruments stay physical** (MUI-056): a dial, a gauge, a bar or a bar graph is drawn as in a left-to-right document, filling from left to right as on a real panel, and the labels beside its marks stay where they are, shaped in their own direction. Only the name, the value and the text written above and under it, and the text equivalent drawn instead of it, end at the column's right edge.
+- **Tiles** keep the host's geometry, since the host lays them out for the area (MUI-037); each tile's label and detail start at its right edge, and the selected tile's text under them follows the direction.
+- **Text entries:** the label and the error end at the right edge. A value whose own direction is right to left (its first strong character, else the screen's) starts at the box's right edge, and the pinned scroll rule (MUI-048) is applied from the value's right end; a left-to-right value keeps its start on the left. In a left-to-right document, a right-to-left value is still drawn from the left, as before. The caret stays a logical position (UT-06), and Left and Right send `CaretMove::Left` and `CaretMove::Right` as before; visual caret movement in a right-to-left run (UT-35) is not part of this change.
+- **Pointer and accessibility:** every pointer target (rows, items, expanders, buttons, entries) and every accessibility bound is the mirrored geometry, since both come from the same plan; the carets of an entry's box are placed where they are drawn.
+- Keys are unchanged: in a tree, Left still collapses and Right expands, whatever the direction.
+
+Golden images: `unicode-rtl-light-1024x768.png` and `unicode-rtl-dark-1024x768.png` change (their screen is right to left: its table, entry, warning, hints and buttons are now mirrored). New ones, generated on the build machine: `right-to-left-light-1024x768.png` and `right-to-left-dark-1024x768.png` (the playground's Arabic settings example, `gallery/right-to-left.toml`), and `tree-rtl-light-800x600.png` and `tree-rtl-dark-800x600.png` (the home tree in a right-to-left document). A product's capture goldens of a right-to-left screen change too; those of left-to-right screens do not.
+
+The shaping already gave the right order: each text drawn is one bidirectional isolate of its own direction, else the document's, so the full stop of « اختر لغة الواجهة. » is drawn on its left, which a test now checks.
+
 ### Behaviour changes (the owner, 2026-12-26)
 
 Five changes of what a screen shows and does, for KMS and desktop alike. A product's own capture goldens may need recording again: those of a screen that opened scrolled to its focus, and those of a screen whose choice list was drawn with a dot while Back or a tree, table or tiles had the focus, or while OK or a text entry had it over action rows. A test that expected a screen to open scrolled must now send the key that moves the focus first, and a test that pressed Enter on a cursor below the fold, or on a cursor a revision moved, must press it twice, with a frame between.

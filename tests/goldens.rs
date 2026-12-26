@@ -7,7 +7,9 @@
 //! entries at 1024 × 768 in light and dark (MUI-048), and text in both
 //! directions, a right-to-left screen in Arabic and a left-to-right one
 //! holding Hebrew and Arabic names, at 1024 × 768 in light and dark
-//! (MUI-057). Pixels are compared exactly.
+//! (MUI-057), and right-to-left screens laid out mirrored, the
+//! playground's Arabic settings example at 1024 × 768 and a tree at 800 ×
+//! 600, in light and dark (UT-20). Pixels are compared exactly.
 //!
 //! Every text is shaped by harfrust since MUI-057 stage 4, Latin included,
 //! so every golden changed once with it (one release note for the
@@ -1048,8 +1050,10 @@ fn names_table(id: &str, headers: (&str, &str), rows: &[(&str, &str, &str)]) -> 
 /// and Latin file names and a text entry; and a left-to-right screen in
 /// French holding Hebrew and Arabic names, a mixed-direction file name, an
 /// emoji drawn as one U+FFFD, and the same override applied in a public
-/// text and shown escaped in a text marked literal. The layout itself is
-/// not mirrored in this stage (UT-20).
+/// text and shown escaped in a text marked literal. The right-to-left
+/// screen is laid out mirrored (UT-20): its table's name column on the
+/// right, its entry's value from the box's right edge, its warning's
+/// stripe on the right, the hints at the right edge, and OK left of Back.
 fn unicode_screens() -> [(&'static str, Document, Labels<'static>); 2] {
     let entry = Widget::TextEntry {
         id: "device".into(),
@@ -1147,6 +1151,100 @@ fn text_in_both_directions_matches_its_golden_images() {
             gate.presented(token).unwrap();
             let (w, h, rgb) = png_bytes(&renderer);
             let path = directory.join(format!("unicode-{name}-{scheme}-{width}x{height}.png"));
+            if update {
+                write_png(&path, w, h, &rgb);
+            } else if read_png(&path) != Some((w, h, rgb)) {
+                failures.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "differs from its golden: {failures:#?}"
+    );
+}
+
+/// The playground's right-to-left example (`gallery/right-to-left.toml`,
+/// its parameters as the playground fills them): an Arabic settings screen
+/// (`dir` rtl, `lang` ar), two choices, and two fields whose values are
+/// left to right, with OK and Back in the playground's English labels.
+fn right_to_left_settings() -> Document {
+    let field = |id: &str, label: &str, value: &str| Widget::Field {
+        id: id.into(),
+        label: label.into(),
+        value: FieldValue::Known(value.into()),
+    };
+    Document::new(
+        "language".into(),
+        "الإعدادات".into(),
+        Widget::Group {
+            id: "main".into(),
+            label: String::new(),
+            children: vec![
+                text("intro", "اختر لغة الواجهة."),
+                choice("arabic", "العربية", true),
+                choice("english", "English", true),
+                field("version", "الإصدار", "1.2.0"),
+                field("device", "اسم الجهاز", "node-a"),
+            ],
+        },
+    )
+    .unwrap()
+    .with_dir(manyui_core::Direction::Rtl)
+    .with_lang("ar")
+    .unwrap()
+    .with_ok()
+    .with_back()
+}
+
+/// The home tree in a right-to-left document: indented leftwards, its
+/// collapsed rows' triangles pointing left, its focused row cut and named
+/// whole under the rows.
+fn right_to_left_tree() -> Document {
+    let mut tree = home_tree(Some(
+        "/home/Documents/rapport-annuel-2026-version-finale-relue.odt",
+    ));
+    if let Widget::Tree { columns, .. } = &mut tree {
+        *columns = vec![column("الاسم", Align::Start), column("الحجم", Align::End)];
+    }
+    document("tree", "شجرة الملفات", vec![tree], vec![])
+        .with_dir(manyui_core::Direction::Rtl)
+        .with_lang("ar")
+        .unwrap()
+}
+
+#[test]
+fn right_to_left_screens_match_their_golden_images() {
+    let update = std::env::var_os("MANYUI_RASTER_UPDATE_GOLDENS").is_some();
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    let cases = [
+        (
+            "right-to-left",
+            right_to_left_settings(),
+            Labels::english(),
+            (1024, 768),
+        ),
+        ("tree-rtl", right_to_left_tree(), FRENCH, (800, 600)),
+    ];
+    let mut failures = Vec::new();
+    for (name, document, labels, (width, height)) in cases {
+        for (scheme, style) in [("light", Style::light()), ("dark", Style::dark())] {
+            let mut renderer = GraphicalRenderer::new(
+                Fonts::noto_sans().unwrap(),
+                style,
+                MissingGlyphs::Replace,
+                width,
+                height,
+                None,
+            )
+            .unwrap();
+            let mut gate = ControllerGate::new(document.clone()).unwrap();
+            let token = renderer
+                .draw(&mut gate, &labels)
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            gate.presented(token).unwrap();
+            let (w, h, rgb) = png_bytes(&renderer);
+            let path = directory.join(format!("{name}-{scheme}-{width}x{height}.png"));
             if update {
                 write_png(&path, w, h, &rgb);
             } else if read_png(&path) != Some((w, h, rgb)) {

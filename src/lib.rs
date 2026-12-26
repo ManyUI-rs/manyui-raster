@@ -45,8 +45,10 @@
 //! covers all of it (Noto Sans, then Noto Sans Arabic and Hebrew, the
 //! run's own font first), so a base and its marks share one font; runs are
 //! shaped with `harfrust` in the document's `lang`, Latin included, and
-//! lines are put in visual order. The layout itself is not mirrored for a
-//! right-to-left document in this version (UT-20).
+//! lines are put in visual order. A right-to-left document is laid out
+//! mirrored (UT-20; see the layout's module): start and end swap, the
+//! buttons stand at the bottom left with OK first, and the scroll bar is
+//! on the left; instruments stay physical.
 //!
 //! # Missing glyphs
 //!
@@ -171,6 +173,8 @@ mod drawing_tests;
 mod entry_tests;
 #[cfg(test)]
 mod instrument_tests;
+#[cfg(test)]
+mod mirror_tests;
 #[cfg(test)]
 mod missing_tests;
 #[cfg(test)]
@@ -894,7 +898,13 @@ fn paint_plan(
             + m.unit
             + ((i64::from(track_h - thumb_h) * i64::from(page.offset)) / i64::from(page.max_offset))
                 as i32;
-        let x = (plan.column.0 + plan.column.1 + m.unit).min(canvas.width() as i32 - m.unit);
+        // Beside the column's end: on its left in a right-to-left
+        // document, mirrored as the rest (UT-20).
+        let x = if plan.mirrored {
+            (plan.column.0 - m.unit - m.unit / 2).max(m.unit - m.unit / 2)
+        } else {
+            (plan.column.0 + plan.column.1 + m.unit).min(canvas.width() as i32 - m.unit)
+        };
         let full = canvas.full();
         canvas.round_rect(
             (x, thumb_y, m.unit / 2, thumb_h),
@@ -1094,6 +1104,7 @@ fn paint_mark(
         MarkKind::Triangle(direction) => {
             let [a, b, c] = match direction {
                 Direction::Right => [[0.25, 0.12], [0.85, 0.5], [0.25, 0.88]],
+                Direction::Left => [[0.75, 0.12], [0.15, 0.5], [0.75, 0.88]],
                 Direction::Down => [[0.12, 0.25], [0.88, 0.25], [0.5, 0.85]],
                 Direction::Up => [[0.12, 0.75], [0.88, 0.75], [0.5, 0.15]],
             };
