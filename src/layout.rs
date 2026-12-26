@@ -385,7 +385,9 @@ pub(crate) fn field<'t>(
         base,
         literal,
         breaks,
-        placeholders: false,
+        // No console placeholders or escapes: the raster renderer has
+        // its own `MissingGlyphs`.
+        ..bidi::Field::default()
     };
     Ok(bidi::prepare(text, field))
 }
@@ -1320,7 +1322,9 @@ pub(crate) fn plan<'f>(
         base: document.base_direction(),
         literal: false,
         breaks: true,
-        placeholders: false,
+        // No console placeholders or escapes: the raster renderer has
+        // its own `MissingGlyphs`.
+        ..bidi::Field::default()
     };
     let label_texts =
         bidi::LabelTexts::new(labels, |text| bidi::prepare(text, label_field).into_owned());

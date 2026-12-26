@@ -278,7 +278,9 @@ fn an_override_in_one_field_never_reorders_the_next() {
         base: Direction::Ltr,
         literal: false,
         breaks: false,
-        placeholders: false,
+        // No console placeholders or escapes: the raster renderer has
+        // its own `MissingGlyphs`.
+        ..bidi::Field::default()
     };
     let label = bidi::prepare("a\u{202E}bc", field);
     let value = bidi::prepare("de", field);
