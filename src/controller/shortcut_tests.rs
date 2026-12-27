@@ -446,9 +446,9 @@ fn a_shortcut_is_held_while_an_edit_is_in_flight() {
     assert_eq!(c.held_key(), None);
 }
 
-/// MUI-061 IA-02, IA-15: a focus on a row the document shown no longer
-/// holds gives no command, though a frame drew it; an action's shortcut
-/// still acts.
+/// MUI-061 IA-02: a focus on a row the document shown no longer holds,
+/// which nothing rebased, gives no command; an action's shortcut still
+/// acts.
 #[test]
 fn a_stale_focus_gives_nothing() {
     let mut r = renderer();
@@ -458,15 +458,43 @@ fn a_stale_focus_gives_nothing() {
     key(&mut c, &doc, RasterKey::Next);
     drawn(&mut r, &mut c, &doc);
     assert_eq!(press(&mut c, &doc, f(2)), on("b", host("rename")));
-    // The same screen without `b`, and without revisions: nothing rebases
-    // the focus, and the core refuses the row.
+    // The same screen without `b`, and without revisions, drawn: nothing
+    // rebases the focus, and the core refuses the row.
     let gone = files_of(&["a", ".."]);
+    drawn(&mut r, &mut c, &gone);
     assert_eq!(c.focused_item(), Some(("files", "b")));
     for shortcut in [f(2), INSERT.with_primary(), letter('o')] {
         let outcome = press(&mut c, &gone, shortcut);
         assert_eq!(outcome, RasterOutcome::Continue, "{shortcut:?}");
     }
     assert_eq!(press(&mut c, &gone, ctrl('r')), select("reload"));
+}
+
+/// MUI-061 IA-15 without revisions: another document of the screen, with
+/// other content, acts on nothing until a frame of it is laid out, even on
+/// a controller driven without the gate; a document with the same content
+/// is the one drawn.
+#[test]
+fn another_document_without_revisions_acts_once_drawn() {
+    let mut r = renderer();
+    let first = files();
+    let mut c = RasterController::new(&first);
+    drawn(&mut r, &mut c, &first);
+    assert_eq!(press(&mut c, &first, f(2)), on("a", host("rename")));
+    // The same content: still the document drawn.
+    let same = files();
+    assert_eq!(press(&mut c, &same, f(2)), on("a", host("rename")));
+    // Other content: nothing, an action's included, until it is drawn.
+    let other = files_of(&["a", "b", "..", "c"]);
+    for shortcut in [f(2), ctrl('r')] {
+        let outcome = press(&mut c, &other, shortcut);
+        assert_eq!(outcome, RasterOutcome::Continue, "{shortcut:?}");
+    }
+    // Followed again, the first document waits for a frame too.
+    assert_eq!(press(&mut c, &first, f(2)), RasterOutcome::Continue);
+    drawn(&mut r, &mut c, &other);
+    assert_eq!(press(&mut c, &other, f(2)), on("a", host("rename")));
+    assert_eq!(press(&mut c, &other, ctrl('r')), select("reload"));
 }
 
 /// MUI-061 IA-14, MUI-068 MK-17, SC-09: while a text entry has the focus,

@@ -186,6 +186,8 @@
 //! that arrives with that revision gives nothing, and the next frame says
 //! why, once (`Labels::menu_closed`), to assistive technology too.
 
+use std::sync::Arc;
+
 use manyui_core::{
     commands_act, has_menus, menu_entries, route_shortcut, CaretMove, CommandIntent, Document,
     EntryIntent, ItemAction, ItemIntent, ListFocus, ListKey, Screen, Select, Shortcut,
@@ -736,8 +738,15 @@ pub struct RasterController {
     given: Option<Given>,
     /// A frame of the revision followed was laid out with this state, and
     /// so, through the gate, presented: only then does a shortcut act
-    /// (IA-15).
+    /// (IA-15). Without revisions, of the document followed: see
+    /// `drawn_on`.
     drawn: bool,
+    /// The document of the last frame laid out with this state, when it
+    /// has no revision: another document of the screen followed, with
+    /// other content, clears `drawn` and `drawn_item` until a frame of it
+    /// is laid out, as a new revision does. Shared, so that the gate's
+    /// copy of the controller for each key stays cheap.
+    drawn_on: Option<Arc<Document>>,
     /// The platform whose keys [`RasterKey::Shortcut`] is routed with: the
     /// renderer's, recorded by each frame laid out (MUI-068 SC-05, MK-12).
     platform: KeyPlatform,
@@ -852,6 +861,17 @@ impl RasterController {
                 open.drawn = None;
             }
         }
+        let another = match &self.drawn_on {
+            Some(drawn) => self.drawn && document.revision().is_none() && **drawn != *document,
+            None => false,
+        };
+        if another {
+            // Another document of the screen without revisions, as a host
+            // driving the controller without the gate may give: nothing of
+            // it has been drawn yet (IA-15).
+            self.drawn = false;
+            self.drawn_item = None;
+        }
         self.sync_index(document);
         self.follow_menu(document);
         let screen = document.choice_screen();
@@ -943,6 +963,12 @@ impl RasterController {
         if matches!(&self.given, Some(given) if given.lifted_by(document)) {
             self.given = None;
         }
+        // What `follow` compares a document without revisions with.
+        self.drawn_on = match (document.revision(), self.drawn_on.take()) {
+            (None, Some(drawn)) if *drawn == *document => Some(drawn),
+            (None, _) => Some(Arc::new(document.clone())),
+            (Some(_), _) => None,
+        };
     }
 
     /// The platform whose keys the next shortcuts are routed with: the
@@ -1541,6 +1567,8 @@ impl RasterController {
                 .iter()
                 .any(|declared| declared.command == command)
         };
+        // Back and Forward act on the widget, never on its focused row, so
+        // no frame need have drawn that row (unlike `shortcut`).
         let focused = match self.zone {
             Zone::Collection(c) => self.collections.get(c).map(Collection::widget),
             // The entry's own keys (SC-09); the mouse's buttons edit
@@ -1857,6 +1885,7 @@ impl Controller for RasterController {
             chosen: None,
             given: None,
             drawn: false,
+            drawn_on: None,
             platform: KeyPlatform::default(),
         };
         controller.sync_index(document);
