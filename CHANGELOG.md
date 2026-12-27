@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Back, Forward and bound keys from the core (MUI-068 SC-09a, MK-16, MK-16a)
+
+Back and Forward, from the platform's own key or the mouse's button, and which keys a screen binds, are now `manyui-core`'s, shared with the text console, so that KMS, the desktop and `manyui-tui` cannot drift apart. Nothing drawn changes, and the golden images are unchanged.
+
+- **Back and Forward:** `RasterKey::Standard` and `RasterKey::StandardButton` are routed with `manyui_core::route_standard` (`StandardSource::Key`, `StandardSource::Button`); the controller's own copy of the rule is gone. Under the same guards as before: a frame of the revision followed laid out and, through the gate, presented, one outcome per revision, nothing while the row menu is open, held while edits are in flight. One difference: the mouse's button now goes, off the focused widget, only to a tree, table or tiles of the body, never of the footer (SC-09a); no document could declare Back or Forward elsewhere, so no screen changes.
+- **Which keys to send:** `shortcut_bindings(&Document, KeyPlatform) -> ShortcutBindings`, the core's `ShortcutBindings` with the platform's keys of the standard commands (`standard_key`), and on the controller `RasterController::binds(&Document, &Shortcut) -> bool` and `RasterController::binds_standard(&Document, StandardCommand) -> bool`, with its focus and its key platform (MK-16a). They answer the platform layer's question, "send this key as `RasterKey::Shortcut` or `RasterKey::Standard`, or let it keep its normal meaning?": the screen's keys, not only the focused widget's, disabled ones included; never a letter or digit alone of a standard command the row menu does not list (IA-13); in a text entry, only an action's key that acts there (MK-17), and never Alt+Left or Alt+Right (SC-09); Alt+Left and Alt+Right (Cmd+[ and Cmd+]) bound for the whole screen once a widget of the body declares Back or Forward; nothing on a screen holding a secret entry or a slot (MK-06). Being bound is not acting: the controller still routes every key against the document shown. A platform that holds a `ControllerGate`, which never lends its controller, asks `shortcut_bindings` with the focus it reads from the gate.
+- `manyui-core`, `manyui-gate` and `manyui-cli` are pinned to `manyui-rs` main `8249789`, which adds `route_standard`, `StandardSource`, `ShortcutBindings` and `binds_shortcut`. Its dependencies are those of `7a48de2`, so `Cargo.lock` changes only in the pinned revision.
+
 ### Shortcuts routed by the core (MUI-068)
 
 The controller now routes shortcuts, with `manyui-core`'s `route_shortcut`, the routing the text console uses, so that KMS and the desktop give the same intent for one key on one screen as `manyui-tui` does. A screen without shortcuts behaves as before, and the golden images are unchanged.

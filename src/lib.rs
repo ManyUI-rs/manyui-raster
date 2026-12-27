@@ -190,14 +190,18 @@
 //!
 //! The platform gives a key of the shortcut vocabulary as
 //! [`RasterKey::Shortcut`], and Back and Forward's own keys and buttons
-//! as [`RasterKey::Standard`] and [`RasterKey::StandardButton`]. The core
-//! routes a shortcut (`manyui_core::route_shortcut`), as for the text
-//! console, and the controller gives its outcome under the renderer's
-//! guards: only keys the platform receives ([`receivable`]: on KMS never
-//! Ctrl+C, which stays Interrupt, SC-07; on macOS never Cmd+H or Cmd+M),
-//! only once a frame is presented, on a row only once a frame drew it
-//! focused, one outcome per revision, and held while edits are in flight.
-//! See [`RasterController`].
+//! as [`RasterKey::Standard`] and [`RasterKey::StandardButton`]; a key
+//! only where the screen binds it ([`shortcut_bindings`],
+//! [`RasterController::binds`], MK-16a), so that every other key keeps
+//! its own meaning. The core routes a shortcut
+//! (`manyui_core::route_shortcut`) and Back and Forward
+//! (`manyui_core::route_standard`), as for the text console, and the
+//! controller gives its outcome under the renderer's guards: only keys
+//! the platform receives ([`receivable`]: on KMS never Ctrl+C, which
+//! stays Interrupt, SC-07; on macOS never Cmd+H or Cmd+M), only once a
+//! frame is presented, on a row only once a frame drew it focused, one
+//! outcome per revision, and held while edits are in flight. See
+//! [`RasterController`].
 
 mod access;
 mod canvas;
@@ -249,7 +253,7 @@ pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
 pub use manyui_core::shortcut_hint;
 pub use manyui_gate::{FocusCause, FrameToken, GateError};
-pub use menu::{receivable, standard_key, KeyPlatform};
+pub use menu::{receivable, shortcut_bindings, standard_key, KeyPlatform};
 #[cfg(feature = "private")]
 pub use private::{PrivateFrame, PrivatePixels};
 pub use style::{

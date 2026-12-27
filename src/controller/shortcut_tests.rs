@@ -11,8 +11,8 @@
 use super::*;
 use crate::{ControllerGate, Fonts, GateError, GraphicalRenderer, MissingGlyphs, Style};
 use manyui_core::{
-    Align, Choice, Column, CommandName, CommandTarget, DocumentError, ItemCommand, Labels,
-    ShortcutKey, StandardDecl, TableRow,
+    commands_act, Align, Choice, Column, CommandName, CommandTarget, DocumentError, ItemCommand,
+    Labels, ShortcutKey, StandardDecl, TableRow,
 };
 
 const DELETE: Shortcut = Shortcut::new(ShortcutKey::Delete);
@@ -783,4 +783,162 @@ fn back_and_forward_keys_and_buttons() {
     // One outcome per revision.
     let outcome = key(&mut c, &doc, button(StandardCommand::Back));
     assert_eq!(outcome, RasterOutcome::Continue);
+}
+
+/// MUI-068 MK-16, MK-16a: the controller says which keys the screen
+/// binds, with its focus and on its platform, as the core's
+/// `ShortcutBindings`: a key another widget binds is bound whatever has
+/// the focus, and gives nothing there; in a text entry, only an action's
+/// key that acts there, every other key being the entry's.
+#[test]
+fn a_key_bound_elsewhere_on_the_screen_is_bound() {
+    let mut r = renderer();
+    r.set_key_platform(KeyPlatform::Desktop);
+    let commands = vec![bound("rename", f(2)), bound("tag", ctrl('d'))];
+    let doc = screen(vec![table(&["a"]), entry("name"), choice("reload")])
+        .with_action("reload")
+        .unwrap()
+        .with_shortcut("reload", ctrl('r'))
+        .unwrap()
+        .with_item_commands("files", commands)
+        .unwrap()
+        .with_standard_commands("files", vec![standard(StandardCommand::Paste, None)])
+        .unwrap();
+    let mut c = RasterController::new(&doc);
+    drawn(&mut r, &mut c, &doc);
+    assert_eq!(c.key_platform(), KeyPlatform::Desktop);
+    // On the table: its commands' keys, the action's and the platform's
+    // Paste; not Cut, which it does not declare, nor a letter alone.
+    assert_eq!(c.focused_item(), Some(("files", "a")));
+    for shortcut in [f(2), ctrl('d'), ctrl('r'), ctrl('v')] {
+        assert!(c.binds(&doc, &shortcut), "{shortcut:?}");
+    }
+    for shortcut in [f(3), ctrl('x'), letter('r')] {
+        assert!(!c.binds(&doc, &shortcut), "{shortcut:?}");
+    }
+    // In the text entry: only the action's key, which acts there.
+    key(&mut c, &doc, RasterKey::NextZone);
+    assert_eq!(c.focused_entry(), Some("name"));
+    assert!(c.binds(&doc, &ctrl('r')));
+    for shortcut in [f(2), ctrl('d'), ctrl('v')] {
+        assert!(!c.binds(&doc, &shortcut), "{shortcut:?}");
+    }
+    // On the choices: the table's keys are still the screen's, and give
+    // nothing there.
+    key(&mut c, &doc, RasterKey::NextZone);
+    assert_eq!(c.focused_choice(), Some("reload"));
+    drawn(&mut r, &mut c, &doc);
+    for shortcut in [f(2), ctrl('d'), ctrl('v')] {
+        assert!(c.binds(&doc, &shortcut), "{shortcut:?}");
+        let outcome = press(&mut c, &doc, shortcut);
+        assert_eq!(outcome, RasterOutcome::Continue, "{shortcut:?}");
+    }
+    assert_eq!(press(&mut c, &doc, ctrl('r')), select("reload"));
+}
+
+/// MUI-068 SC-05, SC-09, MK-16a: the platform's own key of Back is bound
+/// for the whole screen once a widget of the body declares Back, on a
+/// tree that does not declare it and on the choices too, where it gives
+/// nothing; it acts on the widget that declares it, and is never bound in
+/// a text entry, whose key it is.
+#[test]
+fn alt_left_is_bound_for_the_whole_screen() {
+    let mut r = renderer();
+    r.set_key_platform(KeyPlatform::Desktop);
+    let mut other = table(&["x"]);
+    if let Widget::Table { id, .. } = &mut other {
+        *id = "other".into();
+    }
+    let back = vec![standard(StandardCommand::Back, None)];
+    let doc = screen(vec![other, table(&["a"]), entry("name"), choice("ok")])
+        .with_standard_commands("files", back)
+        .unwrap();
+    let own = RasterKey::Standard(StandardCommand::Back);
+    let mut c = RasterController::new(&doc);
+    drawn(&mut r, &mut c, &doc);
+    // On the table that does not declare Back: bound, and nothing.
+    assert_eq!(c.focused_item(), Some(("other", "x")));
+    assert!(c.binds_standard(&doc, StandardCommand::Back));
+    assert!(!c.binds_standard(&doc, StandardCommand::Forward));
+    assert!(!c.binds_standard(&doc, StandardCommand::Copy));
+    assert_eq!(fresh(&mut c, &doc, own.clone()), RasterOutcome::Continue);
+    // On the one that declares it: Back.
+    key(&mut c, &doc, RasterKey::NextZone);
+    assert_eq!(c.focused_item(), Some(("files", "a")));
+    drawn(&mut r, &mut c, &doc);
+    assert!(c.binds_standard(&doc, StandardCommand::Back));
+    let back = intent(None, ItemAction::Back);
+    assert_eq!(fresh(&mut c, &doc, own.clone()), back);
+    // In the text entry: the entry's key (SC-09).
+    key(&mut c, &doc, RasterKey::NextZone);
+    assert_eq!(c.focused_entry(), Some("name"));
+    assert!(!c.binds_standard(&doc, StandardCommand::Back));
+    // On the choices: bound again, and nothing.
+    key(&mut c, &doc, RasterKey::NextZone);
+    assert_eq!(c.focused_choice(), Some("ok"));
+    drawn(&mut r, &mut c, &doc);
+    assert!(c.binds_standard(&doc, StandardCommand::Back));
+    assert_eq!(fresh(&mut c, &doc, own), RasterOutcome::Continue);
+    // A screen that declares no Back binds no key of it.
+    let plain = screen(vec![table(&["a"]), choice("ok")]);
+    let c = RasterController::new(&plain);
+    assert!(!c.binds_standard(&plain, StandardCommand::Back));
+}
+
+/// MUI-068 MK-06: nothing is bound on a screen holding a secret entry or
+/// a slot, whatever it declares, on any platform: every key keeps its
+/// own meaning there. The same declarations without the slot bind their
+/// keys.
+#[test]
+fn nothing_is_bound_on_a_secret_or_slot_screen() {
+    let declared = |extra: Vec<Widget>| {
+        let mut children = vec![table(&["a"]), choice("reload")];
+        children.extend(extra);
+        let standards = vec![
+            standard(StandardCommand::Paste, None),
+            standard(StandardCommand::Back, None),
+        ];
+        screen(children)
+            .with_action("reload")
+            .unwrap()
+            .with_shortcut("reload", ctrl('r'))
+            .unwrap()
+            .with_item_commands("files", vec![bound("rename", f(2))])
+            .unwrap()
+            .with_standard_commands("files", standards)
+            .unwrap()
+    };
+    let public = declared(Vec::new());
+    let private = declared(vec![Widget::Slot { id: "key".into() }]);
+    let secret = Widget::SecretEntry {
+        id: "passphrase".into(),
+        label: "Passphrase".into(),
+        repeat: None,
+        length: 0,
+        cursor: true,
+    };
+    let secret = screen(vec![table(&["a"]), secret, choice("ok")])
+        .with_action("ok")
+        .unwrap();
+    assert!(!commands_act(&private));
+    assert!(!commands_act(&secret));
+    let keys = [ctrl('r'), f(2), ctrl('v'), letter('o')];
+    for platform in [KeyPlatform::Kms, KeyPlatform::Desktop, KeyPlatform::MacOs] {
+        let mut c = RasterController::new(&public);
+        c.set_key_platform(platform);
+        assert!(c.binds(&public, &f(2)), "{platform:?}");
+        let back = c.binds_standard(&public, StandardCommand::Back);
+        assert!(back, "{platform:?}");
+        for doc in [&private, &secret] {
+            assert!(shortcut_bindings(doc, platform).is_empty(), "{platform:?}");
+            let mut c = RasterController::new(doc);
+            c.set_key_platform(platform);
+            for shortcut in keys {
+                assert!(!c.binds(doc, &shortcut), "{platform:?} {shortcut:?}");
+            }
+            for command in [StandardCommand::Back, StandardCommand::Forward] {
+                assert!(!c.binds_standard(doc, command), "{platform:?} {command:?}");
+            }
+        }
+    }
 }

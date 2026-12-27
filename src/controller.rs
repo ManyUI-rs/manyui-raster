@@ -189,15 +189,16 @@
 use std::sync::Arc;
 
 use manyui_core::{
-    commands_act, has_menus, menu_entries, route_shortcut, CaretMove, CommandIntent, Document,
+    has_menus, menu_entries, route_shortcut, route_standard, CaretMove, CommandIntent, Document,
     EntryIntent, ItemAction, ItemIntent, ListFocus, ListKey, Screen, Select, Shortcut,
-    ShortcutFocus, ShortcutRoute, StandardCommand, TextEdit, TileFocus, TileKey, Widget,
+    ShortcutFocus, ShortcutRoute, StandardCommand, StandardSource, TextEdit, TileFocus, TileKey,
+    Widget,
 };
 use manyui_gate::{Controller, FocusCause, FocusRefused, KeyKind, StaleScreen};
 
 use crate::canvas::PixelRect;
 use crate::drawing::DrawingArea;
-use crate::menu::{receivable, standard_key, KeyPlatform, Menu};
+use crate::menu::{receivable, shortcut_bindings, standard_key, KeyPlatform, Menu};
 
 /// What a pointer can hit in a drawn frame. A choice is its index among
 /// the document's choices, in the order of `Document::choice_screen`. A
@@ -374,8 +375,9 @@ pub enum RasterKey {
     /// and nothing while an input method composes (MK-17), which only it
     /// knows. A key that matches nothing the screen binds keeps the meaning
     /// the platform gives it otherwise, such as a letter typed into an
-    /// entry: whether to send it as a shortcut is the platform's, from
-    /// the screen's declarations.
+    /// entry: whether to send it as a shortcut is the platform's, with the
+    /// core's rule ([`RasterController::binds`], [`crate::shortcut_bindings`],
+    /// MK-16a).
     Shortcut(Shortcut),
     /// The platform's own key of the standard command Back or Forward
     /// (MUI-068 SC-05), outside the shortcut vocabulary: Alt+Left and
@@ -383,16 +385,21 @@ pub enum RasterKey {
     /// ([`ItemAction::Back`], [`ItemAction::Forward`]) on the focused tree,
     /// table or tiles that declares it, never while a text entry has the
     /// focus, whose keys these are (SC-09), under the guards of
-    /// [`Self::Shortcut`]. Any other command gives nothing. On KMS the
-    /// console keeps Alt+Left and Alt+Right (SC-05): the platform does not
-    /// send it there.
+    /// [`Self::Shortcut`]. Any other command gives nothing. The core
+    /// routes it (`manyui_core::route_standard`). Whether to send it is the
+    /// platform's, with the core's rule
+    /// ([`RasterController::binds_standard`], MK-16a). On KMS the console
+    /// keeps Alt+Left and Alt+Right (SC-05): the platform does not send it
+    /// there.
     Standard(StandardCommand),
     /// The mouse's Back or Forward button (MUI-068 SC-05, SC-09): Back's or
     /// Forward's intent on the focused tree, table or tiles that declares
     /// it, else on the one widget of the screen that does, if exactly one
     /// does, whatever has the focus, a text entry included, under the
-    /// guards of [`Self::Shortcut`]. Never sent while an input method
-    /// composes. Any other command gives nothing.
+    /// guards of [`Self::Shortcut`]; never a widget of the footer
+    /// (SC-09a). The core routes it (`manyui_core::route_standard`), for
+    /// every platform alike. Never sent while an input method composes.
+    /// Any other command gives nothing.
     StandardButton(StandardCommand),
 }
 
@@ -984,6 +991,47 @@ impl RasterController {
         self.platform
     }
 
+    /// Whether the screen `document`, the one this state follows, binds
+    /// `shortcut` with this state's focus, on its key platform
+    /// ([`Self::key_platform`]): the platform layer's question, "send this
+    /// key as [`RasterKey::Shortcut`], or let it keep its normal meaning?"
+    /// (MUI-068 MK-16, MK-16a). The core's rule, [`shortcut_bindings`]: an
+    /// action's shortcut, an item command's, the host's or the platform's
+    /// key of a standard command declared, disabled ones included, of the
+    /// whole screen and not only of the focused widget, so that a key
+    /// another widget binds gives nothing rather than another meaning;
+    /// never a letter or digit alone of a standard command the row menu
+    /// does not list; in a text entry, only an action's key that acts
+    /// there, every other key being the entry's; nothing on a screen
+    /// holding a secret entry or a slot (MK-06).
+    ///
+    /// Being bound is not acting: the key is still routed against the
+    /// document shown, under this renderer's guards. A platform that holds
+    /// a [`crate::ControllerGate`], which never lends its controller, asks
+    /// [`shortcut_bindings`] with the focus the gate gives
+    /// (`ControllerGate::focused_item`) and the focused entry
+    /// ([`Self::focused_entry`], read in a draw): only whether a text entry
+    /// has the focus changes the answer.
+    pub fn binds(&self, document: &Document, shortcut: &Shortcut) -> bool {
+        shortcut_bindings(document, self.platform).binds(self.shortcut_focus(), shortcut)
+    }
+
+    /// Whether the screen `document` binds the platform's own key of the
+    /// standard command `command`, outside the shortcut vocabulary:
+    /// Alt+Left or Alt+Right, `Cmd+[` or `Cmd+]` on macOS (MUI-068 SC-05,
+    /// MK-16a), with this state's focus. The platform layer's question for
+    /// [`RasterKey::Standard`], as [`Self::binds`] is for
+    /// [`RasterKey::Shortcut`]: Back or Forward, once a tree, table or
+    /// tiles of the body declares it, enabled or not, whichever widget has
+    /// the focus, so that a tree that does not declare it never takes the
+    /// key as Left or Right; never in a text entry, whose keys these are
+    /// (SC-09), nor on a screen holding a secret entry or a slot (MK-06).
+    /// Off the widget that declares it, the key then gives nothing.
+    pub fn binds_standard(&self, document: &Document, command: StandardCommand) -> bool {
+        let bindings = shortcut_bindings(document, self.platform);
+        bindings.binds_standard(self.shortcut_focus(), command)
+    }
+
     /// Record where the focused item is in `document`.
     fn sync_index(&mut self, document: &Document) {
         self.item_index = match self.zone {
@@ -1545,64 +1593,30 @@ impl RasterController {
     }
 
     /// Back's or Forward's intent from the platform's own key of
-    /// `command`, or with `button` from the mouse's (MUI-068 SC-05, SC-09):
-    /// see [`RasterKey::Standard`] and [`RasterKey::StandardButton`].
+    /// `command`, or with `button` from the mouse's (MUI-068 SC-05, SC-09,
+    /// SC-09a): the core's route ([`route_standard`]) under this
+    /// renderer's guards; see [`RasterKey::Standard`] and
+    /// [`RasterKey::StandardButton`]. Back and Forward act on the widget,
+    /// never on its focused row, so no frame need have drawn that row
+    /// (unlike `shortcut`).
     fn standard(
         &mut self,
         document: &Document,
         command: StandardCommand,
         button: bool,
     ) -> RasterOutcome {
-        if !self.shortcuts_act() || !commands_act(document) {
+        if !self.shortcuts_act() {
             return RasterOutcome::Continue;
         }
-        let action = match command {
-            StandardCommand::Back => ItemAction::Back,
-            StandardCommand::Forward => ItemAction::Forward,
-            _ => return RasterOutcome::Continue,
+        let source = if button {
+            StandardSource::Button
+        } else {
+            StandardSource::Key
         };
-        let declares = |widget: &str| {
-            document
-                .standard_commands(widget)
-                .iter()
-                .any(|declared| declared.command == command)
-        };
-        // Back and Forward act on the widget, never on its focused row, so
-        // no frame need have drawn that row (unlike `shortcut`).
-        let focused = match self.zone {
-            Zone::Collection(c) => self.collections.get(c).map(Collection::widget),
-            // The entry's own keys (SC-09); the mouse's buttons edit
-            // nothing.
-            Zone::Entry(_) if !button => return RasterOutcome::Continue,
-            _ => None,
-        };
-        let widget = match focused.filter(|widget| declares(widget)) {
-            Some(widget) => Some(widget.to_owned()),
-            None if button => {
-                let mut declaring = document
-                    .standard_command_marks()
-                    .iter()
-                    .filter(|(widget, _)| declares(widget.as_str()))
-                    .map(|(widget, _)| widget);
-                match (declaring.next(), declaring.next()) {
-                    (Some(widget), None) => Some(widget.clone()),
-                    _ => None,
-                }
-            }
-            None => None,
-        };
-        let Some(widget) = widget else {
+        let route = route_standard(document, self.shortcut_focus(), command, source);
+        let Some(ShortcutRoute::Intent(intent)) = route else {
             return RasterOutcome::Continue;
         };
-        let intent = ItemIntent {
-            screen_id: document.screen_id().to_owned(),
-            revision: document.revision(),
-            widget,
-            action,
-        };
-        if document.check_item_intent(&intent).is_err() {
-            return RasterOutcome::Continue;
-        }
         self.given = Some(Given::on(document));
         RasterOutcome::Intent(intent)
     }

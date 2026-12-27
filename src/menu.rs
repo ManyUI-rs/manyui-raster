@@ -39,7 +39,7 @@ use std::borrow::Cow;
 
 use manyui_core::{
     menu_separator_before, menu_title, CommandName, Document, Labels, MenuEntry, Shortcut,
-    ShortcutKey, StandardCommand,
+    ShortcutBindings, ShortcutKey, StandardCommand,
 };
 
 use crate::font::Weight;
@@ -90,6 +90,26 @@ pub fn standard_key(platform: KeyPlatform, command: StandardCommand) -> Option<S
         _ => return None,
     };
     Some(Shortcut::new(ShortcutKey::Letter(letter)).with_primary())
+}
+
+/// The keys `document` binds on `platform` (MUI-068 MK-16, MK-16a): the
+/// core's [`ShortcutBindings`], with this platform's keys of the standard
+/// commands ([`standard_key`]), as [`crate::RasterKey::Shortcut`] and
+/// [`crate::RasterKey::Standard`] are routed on it. The platform layer
+/// asks it, with the focus, whether to send a key as a shortcut or let it
+/// keep its normal meaning: [`ShortcutBindings::binds`] for a key of the
+/// vocabulary, [`ShortcutBindings::binds_standard`] for Alt+Left and
+/// Alt+Right, `Cmd+[` and `Cmd+]`. A key of the whole screen, not only of
+/// the focused widget; in a text entry, only an action's key that acts
+/// there; nothing on a screen holding a secret entry or a slot (MK-06).
+/// [`crate::RasterController::binds`] asks it with the controller's own
+/// focus and platform.
+///
+/// Being bound is not acting: the controller still routes the key against
+/// the document shown, and refuses what the core refuses, or a key the
+/// platform does not receive ([`receivable`]).
+pub fn shortcut_bindings(document: &Document, platform: KeyPlatform) -> ShortcutBindings {
+    ShortcutBindings::new(document, |command| standard_key(platform, command))
 }
 
 /// Whether a host on `platform` receives `shortcut` (MUI-068 MK-12,
