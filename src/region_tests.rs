@@ -147,6 +147,11 @@ const PLACES: usize = 1;
 const FILES: usize = 2;
 const PREVIEW: usize = 3;
 
+/// A press on the places' splitter.
+fn on_places() -> RasterKey {
+    RasterKey::Point(Target::Splitter(PLACES))
+}
+
 fn has(renderer: &GraphicalRenderer, target: Target) -> bool {
     renderer.targets().rect(target).is_some()
 }
@@ -465,7 +470,7 @@ fn a_press_and_release_on_a_splitter_without_a_drag_gives_nothing() {
 fn left_and_right_move_a_focused_splitter_as_it_moves_on_the_canvas() {
     let mut r = renderer(1280, 800);
     let mut gate = shown(&mut r, browser());
-    press(&mut r, &mut gate, RasterKey::Point(Target::Splitter(PLACES)));
+    press(&mut r, &mut gate, on_places());
     let right = press(&mut r, &mut gate, RasterKey::Right);
     assert_eq!(right, split("places", 236, false));
     let left = press(&mut r, &mut gate, RasterKey::Left);
@@ -482,7 +487,7 @@ fn left_and_right_move_a_focused_splitter_as_it_moves_on_the_canvas() {
     let mut r = renderer(1280, 800);
     let document = browser_with(Direction::Rtl, Vec::new(), Vec::new());
     let mut gate = shown(&mut r, document);
-    press(&mut r, &mut gate, RasterKey::Point(Target::Splitter(PLACES)));
+    press(&mut r, &mut gate, on_places());
     let right = press(&mut r, &mut gate, RasterKey::Right);
     assert_eq!(right, split("places", 204, false));
 }
@@ -491,7 +496,7 @@ fn left_and_right_move_a_focused_splitter_as_it_moves_on_the_canvas() {
 fn enter_collapses_a_splitters_region_and_its_button_restores_it() {
     let mut r = renderer(1280, 800);
     let mut gate = shown(&mut r, browser());
-    press(&mut r, &mut gate, RasterKey::Point(Target::Splitter(PLACES)));
+    press(&mut r, &mut gate, on_places());
     let collapsed = press(&mut r, &mut gate, RasterKey::Activate);
     assert_eq!(collapsed, split("places", 220, true));
     // Collapsed although there is room (LR-31), the focus back in `Main`.

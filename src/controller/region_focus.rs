@@ -264,7 +264,10 @@ impl RasterController {
             Zone::Entry(at) => self.entries.get(at).map(|entry| entry.id.as_str()),
             Zone::Choices => self.focused_choice(),
         };
-        id.map_or(Place::Nowhere, |id| regions::place_of(document, ordered, id))
+        match id {
+            Some(id) => regions::place_of(document, ordered, id),
+            None => Place::Nowhere,
+        }
     }
 
     /// The region, or the footer, holding the focus, in F6's order; `None`

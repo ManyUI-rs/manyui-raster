@@ -1234,8 +1234,9 @@ fn paint_plan(
             x1: view.x1,
             y1: view.bottom,
         };
+        let dy = view.dy;
         for op in &pane.ops {
-            paint_op(canvas, engine, look, op, view.dy, clip, cache.as_deref_mut());
+            paint_op(canvas, engine, look, op, dy, clip, cache.as_deref_mut());
         }
         let visible = (view.bottom - view.top).max(0) as u32;
         let max_offset = (pane.content_height - (view.bottom - view.top)).max(0) as u32;
