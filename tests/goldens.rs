@@ -12,8 +12,14 @@
 //! 600, in light and dark (UT-20), and the row menu of a file list,
 //! below its row with a disabled entry and a destructive one after a rule
 //! at 800 × 600 in light and dark, above its row and paged on a lower
-//! canvas in light, and right to left in light and dark (MUI-068 CM-18).
-//! Pixels are compared exactly.
+//! canvas in light, and right to left in light and dark (MUI-068 CM-18),
+//! and FileManager's browser with layout regions (MUI-070): side by side
+//! on KMS at 1280 × 800 in light and dark, with `Aside` collapsed at 1024
+//! × 768, one at a time at 800 × 600 (`Main`, the places after Shift+F6,
+//! the preview shown read-only after F6), side by side under the desktop
+//! rule at 1024 × 768, a focused splitter moved by Right, right to left
+//! in Arabic at 1280 × 800 in light and dark, and stacked at 800 × 600
+//! where the preview holds a warning. Pixels are compared exactly.
 //!
 //! Every text is shaped by harfrust since MUI-057 stage 4, Latin included,
 //! so every golden changed once with it (one release note for the
@@ -29,11 +35,13 @@
 use std::path::PathBuf;
 
 use manyui_core::{
-    Align, CheckState, Choice, Column, Document, FieldValue, ItemCommand, Labels, SecretRepeat,
-    Shading, Shortcut, ShortcutKey, Sort, SortDirection, StandardCommand, StandardDecl, StepState,
-    TableRow, Tile, Tone, TreeRow, Widget, Window,
+    Align, CheckState, Choice, Column, Direction, Document, FieldValue, ItemCommand, Labels,
+    RegionRole, SecretRepeat, Shading, Shortcut, ShortcutKey, Sort, SortDirection, StandardCommand,
+    StandardDecl, StepState, TableRow, Tile, Tone, TreeRow, Widget, Window,
 };
-use manyui_raster::{ControllerGate, Fonts, GraphicalRenderer, MissingGlyphs, RasterKey, Style};
+use manyui_raster::{
+    ControllerGate, Fonts, GraphicalRenderer, MissingGlyphs, RasterKey, SideBySide, Style, Target,
+};
 
 const FRENCH: Labels<'static> = Labels {
     unknown: "inconnu",
@@ -1447,6 +1455,258 @@ fn row_menus_match_their_golden_images() {
                 None,
             )
             .unwrap();
+            let mut gate = ControllerGate::new(document.clone()).unwrap();
+            let token = renderer
+                .draw(&mut gate, &labels)
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            gate.presented(token).unwrap();
+            for key in &keys {
+                let outcome = gate.handle(key.clone());
+                assert!(outcome.is_ok(), "{name} {key:?}: {outcome:?}");
+                let token = renderer
+                    .draw(&mut gate, &labels)
+                    .unwrap_or_else(|error| panic!("{name} {key:?}: {error:?}"));
+                gate.presented(token).unwrap();
+            }
+            let (w, h, rgb) = png_bytes(&renderer);
+            let path = directory.join(format!("{name}-{scheme}-{width}x{height}.png"));
+            if update {
+                write_png(&path, w, h, &rgb);
+            } else if read_png(&path) != Some((w, h, rgb)) {
+                failures.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "differs from its golden: {failures:#?}"
+    );
+}
+
+/// The texts of FileManager's browser in one language (MUI-070).
+struct BrowserTexts {
+    title: &'static str,
+    location: &'static str,
+    path: &'static str,
+    places: &'static str,
+    files: &'static str,
+    preview: &'static str,
+    name: &'static str,
+    details: &'static str,
+    status: &'static str,
+    warning: &'static str,
+}
+
+const FRENCH_BROWSER: BrowserTexts = BrowserTexts {
+    title: "Dossier personnel",
+    location: "Emplacement",
+    path: "Chemin",
+    places: "Raccourcis",
+    files: "Fichiers",
+    preview: "Aperçu",
+    name: "Nom",
+    details: "notes.txt, 4 Kio",
+    status: "3 fichiers",
+    warning: "Le disque est occupé",
+};
+
+const ARABIC_BROWSER: BrowserTexts = BrowserTexts {
+    title: "المنزل",
+    location: "الموقع",
+    path: "المسار",
+    places: "الأماكن",
+    files: "الملفات",
+    preview: "معاينة",
+    name: "الاسم",
+    details: "notes.txt: ٤ ك.ب",
+    status: "٣ ملفات",
+    warning: "القرص مشغول",
+};
+
+/// Labels in Arabic for the browser's region bar and footer.
+const ARABIC_REGIONS: Labels<'static> = Labels {
+    regions: "المناطق",
+    status: "الحالة",
+    ..ARABIC
+};
+
+/// A table of one column whose row IDs are their names.
+fn name_table(id: &str, header: &str, rows: &[&str]) -> Widget {
+    Widget::Table {
+        id: id.into(),
+        columns: vec![column(header, Align::Start)],
+        sort: None,
+        rows: rows
+            .iter()
+            .map(|row| TableRow {
+                id: (*row).into(),
+                cells: vec![(*row).into()],
+            })
+            .collect(),
+        window: None,
+        focused: None,
+    }
+}
+
+/// FileManager's browser in `texts`: a path bar (`Toolbar`), places
+/// (`Navigation`), files (`Main`), a preview (`Aside`) and the footer as
+/// its status, the preview holding a warning when `warned`.
+fn browser(texts: &BrowserTexts, dir: Direction, warned: bool) -> Document {
+    let path = Widget::TextEntry {
+        id: "path".into(),
+        label: texts.path.into(),
+        value: "/home/user".into(),
+        caret: 10,
+        max_length: 1024,
+        enabled: true,
+        error: None,
+    };
+    let places = name_table("place-list", texts.name, &["home", "music", "usb"]);
+    let rows = ["notes.txt", "photo.png", "report.pdf"];
+    let files = name_table("file-list", texts.name, &rows);
+    let mut preview = vec![text("details", texts.details)];
+    if warned {
+        preview.push(Widget::Warning {
+            id: "busy".into(),
+            text: texts.warning.into(),
+        });
+    }
+    let group = |id: &str, label: &str, children: Vec<Widget>| Widget::Group {
+        id: id.into(),
+        label: label.into(),
+        children,
+    };
+    let children = vec![
+        group("bar", texts.location, vec![path]),
+        group("places", texts.places, vec![places]),
+        group("files", texts.files, vec![files]),
+        group("preview", texts.preview, preview),
+    ];
+    let footer = vec![text("status", texts.status)];
+    let document = document("browser", texts.title, children, footer);
+    let document = match dir {
+        Direction::Rtl => document.with_dir(dir).with_lang("ar").unwrap(),
+        _ => document.with_dir(dir),
+    };
+    let roles = [
+        ("bar", RegionRole::Toolbar),
+        ("places", RegionRole::Navigation),
+        ("files", RegionRole::Main),
+        ("preview", RegionRole::Aside),
+    ];
+    document.with_regions(&roles).unwrap()
+}
+
+#[test]
+fn regions_match_their_golden_images() {
+    let update = std::env::var_os("MANYUI_RASTER_UPDATE_GOLDENS").is_some();
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    let french = || browser(&FRENCH_BROWSER, Direction::Ltr, false);
+    let arabic = browser(&ARABIC_BROWSER, Direction::Rtl, false);
+    let warned = browser(&FRENCH_BROWSER, Direction::Ltr, true);
+    // The places' splitter, the region after the path bar.
+    let splitter = RasterKey::Point(Target::Splitter(1));
+    // Each case: its name, the document, the keys pressed, each on the
+    // frame before it, the labels, the canvas, the rule, and whether it
+    // is drawn in the dark scheme too.
+    let cases = [
+        (
+            "regions",
+            french(),
+            vec![],
+            FRENCH,
+            (1280, 800),
+            SideBySide::Kms,
+            true,
+        ),
+        (
+            "regions",
+            french(),
+            vec![],
+            FRENCH,
+            (1024, 768),
+            SideBySide::Kms,
+            false,
+        ),
+        (
+            "regions",
+            french(),
+            vec![],
+            FRENCH,
+            (800, 600),
+            SideBySide::Kms,
+            false,
+        ),
+        (
+            "regions-places",
+            french(),
+            vec![RasterKey::PreviousRegion],
+            FRENCH,
+            (800, 600),
+            SideBySide::Kms,
+            false,
+        ),
+        (
+            "regions-preview",
+            french(),
+            vec![RasterKey::NextRegion],
+            FRENCH,
+            (800, 600),
+            SideBySide::Kms,
+            false,
+        ),
+        (
+            "regions-expanded",
+            french(),
+            vec![],
+            FRENCH,
+            (1024, 768),
+            SideBySide::Expanded,
+            false,
+        ),
+        (
+            "regions-splitter",
+            french(),
+            vec![splitter, RasterKey::Right],
+            FRENCH,
+            (1280, 800),
+            SideBySide::Kms,
+            false,
+        ),
+        (
+            "regions-rtl",
+            arabic,
+            vec![],
+            ARABIC_REGIONS,
+            (1280, 800),
+            SideBySide::Kms,
+            true,
+        ),
+        (
+            "regions-stacked",
+            warned,
+            vec![],
+            FRENCH,
+            (800, 600),
+            SideBySide::Kms,
+            false,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, document, keys, labels, (width, height), rule, dark) in cases {
+        let schemes = [("light", Style::light()), ("dark", Style::dark())];
+        let count = if dark { 2 } else { 1 };
+        for (scheme, style) in schemes.into_iter().take(count) {
+            let mut renderer = GraphicalRenderer::new(
+                Fonts::noto_sans().unwrap(),
+                style,
+                MissingGlyphs::Replace,
+                width,
+                height,
+                None,
+            )
+            .unwrap();
+            renderer.set_side_by_side(rule);
             let mut gate = ControllerGate::new(document.clone()).unwrap();
             let token = renderer
                 .draw(&mut gate, &labels)

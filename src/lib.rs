@@ -202,6 +202,58 @@
 //! frame is presented, on a row only once a frame drew it focused, one
 //! outcome per revision, and held while edits are in flight. See
 //! [`RasterController`].
+//!
+//! # Layout regions (MUI-070)
+//!
+//! A screen whose root group's children are marked as regions
+//! (`Document::with_regions`) is drawn in one of three arrangements, chosen
+//! for each frame from the canvas width in logical pixels (canvas pixels
+//! divided by [`Scale::factor`]) and the rule the host sets with
+//! [`GraphicalRenderer::set_side_by_side`]:
+//!
+//! - **side by side**: the title, `Toolbar` across the column, then
+//!   `Navigation`, `Main` and `Aside` in a row, each in a pane that scrolls
+//!   apart, with a splitter between a sidebar and `Main`; mirrored in a
+//!   right-to-left document (LR-09). A sidebar keeps its width in logical
+//!   pixels when the canvas grows and `Main` takes the rest (LR-07, LR-29);
+//!   where they do not fit, `Aside` is collapsed first, then `Navigation`
+//!   (LR-11);
+//! - **one at a time**: the region that holds the focus, else `Main`, in
+//!   full width, the others collapsed (LR-10a, LR-21);
+//! - **stacked**: every region under its title as groups are drawn, where
+//!   a region that must not be collapsed cannot stand beside `Main`
+//!   (LR-13), and where a region bar wider than the column cannot be drawn
+//!   (LR-14).
+//!
+//! The region bar above the footer names each collapsed region after the
+//! key that reaches it, F6, with a button per region ([`Target::Region`]):
+//! a click shows the region and acts on nothing in it (LR-12). The region
+//! that holds the focus, or is shown read-only, has its title marked with
+//! a bar under it (LR-25). Every choice of such a screen is a row of its
+//! region: none is drawn as a button at the bottom, which would act on a
+//! region the frame may have collapsed.
+//!
+//! F6 and Shift+F6 ([`RasterKey::NextRegion`], [`RasterKey::PreviousRegion`])
+//! move the focus between regions, Tab and Shift+Tab through every focus
+//! zone across them, and the focus starts in `Main` (LR-17 to LR-23); see
+//! [`RasterController`]. A splitter takes the pointer: a drag moves it, a
+//! double click collapses its region; once a click or assistive technology
+//! has focused it, Left and Right move it by [`SPLIT_STEP`] logical pixels
+//! and Enter collapses or restores its region (LR-30, LR-31). The move is
+//! renderer state until it ends, then one [`RasterOutcome::Split`] carries
+//! a `SplitIntent` checked with `Document::check_split_intent`, through the
+//! gate on the presented frame, never held (LR-26, LR-27). A host's
+//! `SplitHint` is followed when it changes from one revision to the next
+//! (LR-28); a resize sends nothing (LR-29).
+//!
+//! The accessibility tree gives each region its landmark role
+//! ([`Role::Toolbar`], [`Role::Navigation`], [`Role::Main`],
+//! [`Role::Complementary`]), named by its label and never with a role
+//! description (LR-33, LR-34a), the footer as a [`Role::Group`] named by
+//! `Labels::status`, each splitter as a [`Role::Splitter`] with its width,
+//! least and greatest width ([`AccessNode::value_range`]), and the region
+//! bar as a group named by `Labels::regions`. A document without regions
+//! draws and behaves as before (LR-02).
 
 mod access;
 mod canvas;
@@ -213,6 +265,7 @@ mod logo;
 mod menu;
 #[cfg(feature = "private")]
 mod private;
+mod regions;
 mod style;
 mod text;
 
@@ -233,15 +286,17 @@ mod mirror_tests;
 #[cfg(test)]
 mod missing_tests;
 #[cfg(test)]
+mod region_tests;
+#[cfg(test)]
 mod shaping_tests;
 #[cfg(test)]
 mod tests;
 
-pub use access::{AccessNode, AccessRect, AccessTree, Actions, Role};
+pub use access::{AccessNode, AccessRect, AccessTree, Actions, Role, ValueRange};
 pub use canvas::{PixelRect, MAX_TARGET_PIXELS, MAX_TARGET_SIDE};
 pub use controller::{
-    wheel_keys, Clicks, RasterController, RasterKey, RasterOutcome, RasterPage, Target, Targets,
-    DOUBLE_CLICK_MS, WHEEL_LINES,
+    wheel_keys, Clicks, RasterController, RasterKey, RasterOutcome, RasterPage, SplitMove, Target,
+    Targets, DOUBLE_CLICK_MS, WHEEL_LINES,
 };
 pub use drawing::{DrawingArea, StrokeCacheStats, MAX_STROKE_CACHE_AREAS};
 pub use font::{
@@ -256,6 +311,10 @@ pub use manyui_gate::{FocusCause, FrameToken, GateError};
 pub use menu::{receivable, shortcut_bindings, standard_key, KeyPlatform};
 #[cfg(feature = "private")]
 pub use private::{PrivateFrame, PrivatePixels};
+pub use regions::{
+    SideBySide, ASIDE_PIXELS, EXPANDED_PIXELS, KMS_MAIN_PIXELS, MAIN_PIXELS, NAVIGATION_PIXELS,
+    REGION_PIXELS, SPLIT_STEP,
+};
 pub use style::{
     text_on, tone_colour, Rgb, Scheme, Style, MARK_CONTRAST, NEUTRAL_TONE, TEXT_CONTRAST,
     TONE_COLOURS, WARNING_TONE,
@@ -467,6 +526,8 @@ pub struct GraphicalRenderer {
     /// The platform's keys of the standard commands, for the row menu's
     /// hints.
     keys: KeyPlatform,
+    /// When layout regions stand side by side (MUI-070 §4).
+    side_by_side: SideBySide,
 }
 
 impl GraphicalRenderer {
@@ -529,7 +590,22 @@ impl GraphicalRenderer {
             cursor: None,
             strokes: drawing::StrokeCache::default(),
             keys: KeyPlatform::default(),
+            side_by_side: SideBySide::default(),
         })
+    }
+
+    /// When the layout regions of a screen stand side by side (MUI-070
+    /// §4): [`SideBySide::Kms`] by default, whenever `Main` keeps
+    /// [`KMS_MAIN_PIXELS`] beside the sidebars; [`SideBySide::Expanded`]
+    /// on the desktop, from [`EXPANDED_PIXELS`]. Applies from the next
+    /// frame laid out.
+    pub fn set_side_by_side(&mut self, rule: SideBySide) {
+        self.side_by_side = rule;
+    }
+
+    /// When layout regions stand side by side.
+    pub fn side_by_side(&self) -> SideBySide {
+        self.side_by_side
     }
 
     /// The platform whose keys of the standard commands the row menu shows
@@ -841,27 +917,27 @@ impl GraphicalRenderer {
         }
     }
 
-    /// The plan's targets on the canvas: rows clipped to the content area,
-    /// left out when scrolled away.
+    /// The plan's targets on the canvas: rows clipped to their scrolling
+    /// area, left out when scrolled away.
     fn targets_of(&self, document: &Document, plan: &layout::Plan, page: RasterPage) -> Targets {
         let (width, height) = (self.canvas.width() as i32, self.canvas.height() as i32);
         if let Some(menu) = &plan.menu {
             return self.menu_targets(document, menu);
         }
-        let dy = content_dy(plan, page);
         let entries = plan
             .targets
             .iter()
             .filter_map(|target| {
                 let (x, y, w, h) = target.rect;
-                let (top, bottom) = if target.content {
-                    (plan.area.0, plan.area.1)
+                let view = plan.view(target.pane, page.offset);
+                let (left, right, top, bottom) = if target.content {
+                    (view.x0, view.x1, view.top, view.bottom)
                 } else {
-                    (0, height)
+                    (0, width, 0, height)
                 };
-                let y = if target.content { y + dy } else { y };
-                let x0 = x.max(0);
-                let x1 = (x + w).min(width);
+                let y = if target.content { y + view.dy } else { y };
+                let x0 = x.max(left).max(0);
+                let x1 = (x + w).min(right).min(width);
                 let y0 = y.max(top).max(0);
                 let y1 = (y + h).min(bottom).min(height);
                 (x1 > x0 && y1 > y0).then(|| {
@@ -880,17 +956,18 @@ impl GraphicalRenderer {
                 })
             })
             .collect();
-        // Drawing areas, as far as they are visible in the content area.
+        // Drawing areas, as far as they are visible in their area.
         let drawings = plan
             .drawings
             .iter()
             .filter_map(|drawing| {
                 let (x, y, w, h) = drawing.rect;
-                let y = y + dy;
-                let x0 = x.max(0);
-                let x1 = (x + w).min(width);
-                let y0 = y.max(plan.area.0).max(0);
-                let y1 = (y + h).min(plan.area.1).min(height);
+                let view = plan.view(drawing.pane, page.offset);
+                let y = y + view.dy;
+                let x0 = x.max(view.x0).max(0);
+                let x1 = (x + w).min(view.x1).min(width);
+                let y0 = y.max(view.top).max(0);
+                let y1 = (y + h).min(view.bottom).min(height);
                 (x1 > x0 && y1 > y0).then(|| DrawingArea {
                     id: drawing.id.clone(),
                     area: (x, y, w, h),
@@ -965,6 +1042,10 @@ impl GraphicalRenderer {
     ) -> Result<(layout::Plan, RasterPage), DrawError> {
         controller.follow(document);
         let size = (self.canvas.width(), self.canvas.height());
+        // The arrangement of the layout regions (MUI-070 §4), from the
+        // canvas width in logical pixels.
+        let frame =
+            controller.region_frame(document, self.side_by_side, size.0, self.scale.factor());
         let mut plan = layout::plan(
             &mut self.engine,
             &self.look,
@@ -977,10 +1058,14 @@ impl GraphicalRenderer {
                 entry: controller.focused_entry(),
                 scrolls: controller.entry_scrolls(),
                 cursor_moved: controller.cursor_moved(),
+                regions: frame.as_ref(),
             },
             size,
         )?;
         controller.set_entry_scrolls(plan.entry_scrolls.clone());
+        // Each pane scrolls apart: the controller's offset is the active
+        // pane's, and it keeps the others' (MUI-070).
+        controller.enter_pane(plan.pane_key);
         let visible = (plan.area.1 - plan.area.0).max(0) as u32;
         let max_offset = (plan.content_height - (plan.area.1 - plan.area.0)).max(0) as u32;
         let mut offset = controller.offset().min(max_offset);
@@ -1008,11 +1093,46 @@ impl GraphicalRenderer {
         let in_view = plan.item_focus.is_some_and(|(top, bottom)| {
             top >= offset as i32 && bottom <= (offset + visible) as i32
         });
+        // The other panes, each at the offset it had, clamped; the list's
+        // cursor scrolled into its own pane when Enter or OK shows it.
+        let reveal_other = controller.reveal() && controller.reveal_cursor();
+        for (index, pane) in plan.panes.iter_mut().enumerate() {
+            let pane_visible = (pane.rect.3 - pane.rect.1).max(0) as u32;
+            let pane_max = (pane.content_height - (pane.rect.3 - pane.rect.1)).max(0) as u32;
+            pane.offset = controller.pane_offset(pane.region).min(pane_max);
+            let cursor = plan.cursor_row.filter(|_| plan.cursor_pane == index + 1);
+            if let Some((top, bottom)) = cursor.filter(|_| reveal_other) {
+                let (top, bottom) = ((top - 2 * ring).max(0) as u32, (bottom + 2 * ring) as u32);
+                if top < pane.offset {
+                    pane.offset = top;
+                } else if bottom > pane.offset + pane_visible {
+                    pane.offset = (bottom - pane_visible).min(pane_max);
+                }
+            }
+        }
         // The list's cursor drawn as a row not whole in view; a cursor drawn
         // as a button is always in view.
-        let cursor_hidden = plan
-            .cursor_row
-            .is_some_and(|(top, bottom)| top < offset as i32 || bottom > (offset + visible) as i32);
+        let cursor_view = match plan.cursor_pane.checked_sub(1) {
+            Some(index) => plan.panes.get(index).map(|pane| {
+                let visible = (pane.rect.3 - pane.rect.1).max(0) as u32;
+                (pane.offset, visible)
+            }),
+            None => Some((offset, visible)),
+        };
+        let mut cursor_hidden = plan.cursor_row.is_some_and(|(top, bottom)| {
+            cursor_view.is_none_or(|(offset, visible)| {
+                top < offset as i32 || bottom > (offset + visible) as i32
+            })
+        });
+        if plan.regions.is_some() {
+            // Every choice of a screen with regions is a row: a cursor not
+            // drawn is in a collapsed region, and nothing acts on it, nor
+            // while a region is shown read-only or a splitter has the
+            // focus (MUI-070 LR-10a, LR-18).
+            let undrawn = manyui_gate::Controller::focused_choice(controller).is_some()
+                && plan.cursor_row.is_none();
+            cursor_hidden = cursor_hidden || undrawn || controller.region_unfocused();
+        }
         let page = RasterPage {
             offset,
             max_offset,
@@ -1025,6 +1145,8 @@ impl GraphicalRenderer {
         }
         controller.set_key_platform(self.keys);
         controller.laid_out(page, in_view, cursor_hidden);
+        let offsets = plan.panes.iter().map(|pane| (pane.region, pane.offset));
+        controller.regions_drawn(document, plan.regions.clone(), offsets);
         controller.drawing(document);
         // The open row menu over everything else (MUI-068 CM-18), anchored
         // to the focused row as drawn in the content area; or, once, why a
@@ -1099,30 +1221,27 @@ fn paint_plan(
         paint_op(canvas, engine, look, op, dy, content, cache.as_deref_mut());
     }
     // A scroll bar when the content does not fit.
-    if page.max_offset > 0 {
-        let m = look.metrics;
-        let track_h = plan.area.1 - plan.area.0 - 2 * m.unit;
-        let total = page.max_offset + page.visible;
-        let thumb_h = ((i64::from(track_h) * i64::from(page.visible)) / i64::from(total.max(1)))
-            .max(i64::from(m.unit)) as i32;
-        let thumb_y = plan.area.0
-            + m.unit
-            + ((i64::from(track_h - thumb_h) * i64::from(page.offset)) / i64::from(page.max_offset))
-                as i32;
-        // Beside the column's end: on its left in a right-to-left
-        // document, mirrored as the rest (UT-20).
-        let x = if plan.mirrored {
-            (plan.column.0 - m.unit - m.unit / 2).max(m.unit - m.unit / 2)
-        } else {
-            (plan.column.0 + plan.column.1 + m.unit).min(canvas.width() as i32 - m.unit)
+    let scroll = (page.offset, page.max_offset, page.visible);
+    let x = scroll_x(look, plan.mirrored, plan.column, plan.area_x);
+    scroll_bar(canvas, look, plan.area, scroll, x);
+    // The other panes of a screen with layout regions (MUI-070), each
+    // clipped to its own area, with its own scroll bar.
+    for (index, pane) in plan.panes.iter().enumerate() {
+        let view = plan.view(index + 1, page.offset);
+        let clip = Clip {
+            x0: view.x0,
+            y0: view.top,
+            x1: view.x1,
+            y1: view.bottom,
         };
-        let full = canvas.full();
-        canvas.round_rect(
-            (x, thumb_y, m.unit / 2, thumb_h),
-            m.unit as f32 / 4.0,
-            scheme.muted,
-            full,
-        );
+        for op in &pane.ops {
+            paint_op(canvas, engine, look, op, view.dy, clip, cache.as_deref_mut());
+        }
+        let visible = (view.bottom - view.top).max(0) as u32;
+        let max_offset = (pane.content_height - (view.bottom - view.top)).max(0) as u32;
+        let x = scroll_x(look, plan.mirrored, pane.column, (view.x0, view.x1));
+        let scroll = (pane.offset, max_offset, visible);
+        scroll_bar(canvas, look, (view.top, view.bottom), scroll, x);
     }
     let full = canvas.full();
     for op in &plan.fixed {
@@ -1130,12 +1249,56 @@ fn paint_plan(
     }
 }
 
-/// Where the scrolling content may be painted.
+/// The column of the scroll bar of a scrolling area whose content column
+/// is `column` (left edge and width), in canvas columns `x0..x1`: beside
+/// the column's end, on its left in a right-to-left document, mirrored as
+/// the rest (UT-20).
+fn scroll_x(look: &Look, mirrored: bool, column: (i32, i32), (x0, x1): (i32, i32)) -> i32 {
+    let m = look.metrics;
+    if mirrored {
+        (column.0 - m.unit - m.unit / 2).max(x0 + m.unit - m.unit / 2)
+    } else {
+        (column.0 + column.1 + m.unit).min(x1 - m.unit)
+    }
+}
+
+/// A scroll bar in canvas column `x` for the area of canvas rows
+/// `top..bottom`, scrolled to `offset` of `max_offset` and showing
+/// `visible` rows; nothing when the content fits.
+fn scroll_bar(
+    canvas: &mut Canvas,
+    look: &Look,
+    (top, bottom): (i32, i32),
+    (offset, max_offset, visible): (u32, u32, u32),
+    x: i32,
+) {
+    if max_offset == 0 {
+        return;
+    }
+    let m = look.metrics;
+    let track_h = bottom - top - 2 * m.unit;
+    let total = max_offset + visible;
+    let thumb_h = ((i64::from(track_h) * i64::from(visible)) / i64::from(total.max(1)))
+        .max(i64::from(m.unit)) as i32;
+    let thumb_y = top
+        + m.unit
+        + ((i64::from(track_h - thumb_h) * i64::from(offset)) / i64::from(max_offset)) as i32;
+    let full = canvas.full();
+    canvas.round_rect(
+        (x, thumb_y, m.unit / 2, thumb_h),
+        m.unit as f32 / 4.0,
+        look.scheme.muted,
+        full,
+    );
+}
+
+/// Where the scrolling content may be painted: the content area, or the
+/// pane with the focus on a screen with layout regions side by side.
 fn content_clip(canvas: &Canvas, plan: &layout::Plan) -> Clip {
     Clip {
-        x0: 0,
+        x0: plan.area_x.0.max(0),
         y0: plan.area.0,
-        x1: canvas.width() as i32,
+        x1: plan.area_x.1.min(canvas.width() as i32),
         y1: plan.area.1,
     }
 }

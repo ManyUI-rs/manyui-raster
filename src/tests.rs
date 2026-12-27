@@ -385,6 +385,7 @@ fn dots_of(document: &Document, zone: controller::Zone, moved: bool) -> usize {
         entry: None,
         scrolls: &[],
         cursor_moved: moved,
+        regions: None,
     };
     let plan = layout::plan(
         &mut engine,
