@@ -93,11 +93,54 @@
 //! While edits are in flight (made on a document with a revision and not
 //! answered yet: each new revision of the screen counts one off), keys
 //! that would act on a value the person has not seen are held, as in the
-//! text console: Activate, `ZoomOut` outside an entry and a press that
-//! acts. Only the latest is kept; an edit drops it, and
-//! [`RasterController::release`] or [`RasterKey::ReleaseHeld`] gives it
-//! once every answer has arrived. Cancel and Interrupt are never held.
-//! Without revisions nothing is held.
+//! text console: Activate, `ZoomOut` outside an entry, a press that acts,
+//! and the shortcuts and standard commands' keys. Only the latest is
+//! kept; an edit drops it, and [`RasterController::release`] or
+//! [`RasterKey::ReleaseHeld`] gives it once every answer has arrived.
+//! Cancel and Interrupt are never held. Without revisions nothing is held.
+//!
+//! # Shortcuts (MUI-068, MUI-061 IA-10 to IA-15)
+//!
+//! [`RasterKey::Shortcut`] is a key of the shortcut vocabulary with its
+//! modifiers, as the platform decoded it. The core routes it
+//! (`manyui_core::route_shortcut`), as it does for the text console, so
+//! that two renderers cannot give different intents for one key on one
+//! screen: the action whose shortcut it is ([`RasterOutcome::Select`]),
+//! then, on the focused tree, table or tiles, its item command
+//! ([`RasterOutcome::Command`] on the focused row or tile), then its
+//! standard command, the host's key or the platform's ([`standard_key`]):
+//! Copy and Cut on the focused row, Paste and Undo on the widget
+//! ([`RasterOutcome::Command`]), Back and Forward
+//! ([`RasterOutcome::Intent`]). Everything the core refuses gives
+//! [`RasterOutcome::Continue`]: a key bound to nothing, a disabled
+//! command, a command the row does not take, a stale focus, any shortcut
+//! on a screen holding a secret entry or a slot, a letter alone on literal
+//! or untrusted text, and in a text entry anything but an action's key
+//! with Primary or Alt, or on a function key alone. What is this
+//! renderer's, and gives [`RasterOutcome::Continue`] too:
+//!
+//! - a key the platform does not receive ([`crate::receivable`]): on KMS,
+//!   Ctrl+C, which the platform gives as [`RasterKey::Interrupt`] before
+//!   any shortcut whatever the screen declares (SC-07); on macOS, Cmd+H
+//!   and Cmd+M. The platform is the renderer's
+//!   ([`crate::GraphicalRenderer::set_key_platform`]), recorded by each
+//!   frame laid out;
+//! - any shortcut before a frame of the revision followed was laid out,
+//!   and, through the gate, presented (IA-15);
+//! - a command on a row or tile no frame drew focused, whole in view: that
+//!   press scrolls it into view, as the menu key does, and the next one
+//!   acts (CM-05);
+//! - a second outcome on one revision (MK-12a, IA-15): once a shortcut, a
+//!   standard command's key or a menu entry has given one, further ones
+//!   give nothing until a new revision is followed, or, without revisions,
+//!   another document of the screen is drawn. Other keys, Enter included,
+//!   are not affected;
+//! - while the row menu is open, whose keys are its own (CM-17).
+//!
+//! While edits are in flight a shortcut is held, as Enter is (MK-03).
+//! [`RasterKey::Standard`] (Alt+Left and Alt+Right, Cmd+[ and Cmd+]) and
+//! [`RasterKey::StandardButton`] (the mouse's Back and Forward buttons)
+//! give Back's and Forward's intents under the same guards.
 //!
 //! # The row menu (MUI-068 §7, CM-18)
 //!
@@ -144,14 +187,15 @@
 //! why, once (`Labels::menu_closed`), to assistive technology too.
 
 use manyui_core::{
-    has_menus, menu_entries, CaretMove, CommandIntent, Document, EntryIntent, ItemAction,
-    ItemIntent, ListFocus, ListKey, Screen, Select, TextEdit, TileFocus, TileKey, Widget,
+    commands_act, has_menus, menu_entries, route_shortcut, CaretMove, CommandIntent, Document,
+    EntryIntent, ItemAction, ItemIntent, ListFocus, ListKey, Screen, Select, Shortcut,
+    ShortcutFocus, ShortcutRoute, StandardCommand, TextEdit, TileFocus, TileKey, Widget,
 };
 use manyui_gate::{Controller, FocusCause, FocusRefused, KeyKind, StaleScreen};
 
 use crate::canvas::PixelRect;
 use crate::drawing::DrawingArea;
-use crate::menu::Menu;
+use crate::menu::{receivable, standard_key, KeyPlatform, Menu};
 
 /// What a pointer can hit in a drawn frame. A choice is its index among
 /// the document's choices, in the order of `Document::choice_screen`. A
@@ -314,6 +358,40 @@ pub enum RasterKey {
     /// commands, and on any other target, nothing at all. See
     /// [`Clicks::secondary`]. A navigation.
     MenuAt(Target),
+    /// A key of the shortcut vocabulary with its modifiers (MUI-068 MK-07,
+    /// MK-16), as the platform decoded it from the active layout (MK-09):
+    /// what the screen binds to it, routed by the core
+    /// (`manyui_core::route_shortcut`) under this renderer's guards; see
+    /// the module's documentation. It gives [`RasterOutcome::Select`],
+    /// [`RasterOutcome::Command`] or [`RasterOutcome::Intent`], all
+    /// actions, and [`RasterOutcome::Continue`] otherwise.
+    ///
+    /// The platform gives Interrupt first where it stays Interrupt (Ctrl+C
+    /// on KMS, SC-07; Ctrl+Q everywhere), never a key with Super (Ctrl on
+    /// macOS), never a key that types text (AltGr, Option on macOS, MK-11),
+    /// and nothing while an input method composes (MK-17), which only it
+    /// knows. A key that matches nothing the screen binds keeps the meaning
+    /// the platform gives it otherwise, such as a letter typed into an
+    /// entry: whether to send it as a shortcut is the platform's, from
+    /// the screen's declarations.
+    Shortcut(Shortcut),
+    /// The platform's own key of the standard command Back or Forward
+    /// (MUI-068 SC-05), outside the shortcut vocabulary: Alt+Left and
+    /// Alt+Right, Cmd+[ and Cmd+] on macOS. Its intent
+    /// ([`ItemAction::Back`], [`ItemAction::Forward`]) on the focused tree,
+    /// table or tiles that declares it, never while a text entry has the
+    /// focus, whose keys these are (SC-09), under the guards of
+    /// [`Self::Shortcut`]. Any other command gives nothing. On KMS the
+    /// console keeps Alt+Left and Alt+Right (SC-05): the platform does not
+    /// send it there.
+    Standard(StandardCommand),
+    /// The mouse's Back or Forward button (MUI-068 SC-05, SC-09): Back's or
+    /// Forward's intent on the focused tree, table or tiles that declares
+    /// it, else on the one widget of the screen that does, if exactly one
+    /// does, whatever has the focus, a text entry included, under the
+    /// guards of [`Self::Shortcut`]. Never sent while an input method
+    /// composes. Any other command gives nothing.
+    StandardButton(StandardCommand),
 }
 
 /// What a key gave. More variants may come: match with a wildcard arm.
@@ -339,8 +417,9 @@ pub enum RasterOutcome {
     Cancel,
     Interrupt,
     /// An entry of the row menu, chosen (MUI-061 IA-03, MUI-068 CM-02,
-    /// SC-03): an item command or a standard command on its target,
-    /// checked against the document shown with
+    /// SC-03), or a shortcut's item command or standard command
+    /// ([`RasterKey::Shortcut`]): an item command or a standard command on
+    /// its target, checked against the document shown with
     /// `Document::check_command_intent`. The application checks it again
     /// and decides; it confirms a destructive one on a screen of its own
     /// (IA-04). An action.
@@ -408,15 +487,17 @@ pub(crate) struct EntryHit {
     pub carets: Vec<(u32, i32)>,
 }
 
-/// What lifts the guard against a held Enter's repeats after a menu's
-/// entry was chosen (MUI-068 CM-10).
+/// What lifts a guard set when an outcome was given on a document: the
+/// one against a held Enter's repeats after a menu's entry was chosen
+/// (MUI-068 CM-10), and the one against a second shortcut outcome on one
+/// revision (MK-12a, MUI-061 IA-15).
 #[derive(Clone, Debug)]
 enum Given {
     /// A new revision of the screen, as [`RasterController::follow`] sees
     /// it.
     Revision,
     /// On a document without revisions, another document of the screen,
-    /// drawn: this is the one the entry was chosen on.
+    /// drawn: this is the one the outcome was given on.
     Document(Box<Document>),
 }
 
@@ -427,6 +508,16 @@ impl Given {
         match document.revision() {
             Some(_) => Self::Revision,
             None => Self::Document(Box::new(document.clone())),
+        }
+    }
+
+    /// Whether drawing `document` lifts it: without revisions, another
+    /// document than the one it was set on. A revision is lifted by
+    /// [`RasterController::follow`].
+    fn lifted_by(&self, document: &Document) -> bool {
+        match self {
+            Self::Revision => false,
+            Self::Document(given) => **given != *document,
         }
     }
 }
@@ -639,6 +730,17 @@ pub struct RasterController {
     menu_closed: bool,
     /// A menu's entry was chosen: the guard against a held Enter (CM-10).
     chosen: Option<Chosen>,
+    /// Set once a shortcut, a standard command's key or a menu entry has
+    /// given an outcome, until what lifts it: one shortcut outcome per
+    /// revision (MUI-068 MK-12a, MUI-061 IA-15).
+    given: Option<Given>,
+    /// A frame of the revision followed was laid out with this state, and
+    /// so, through the gate, presented: only then does a shortcut act
+    /// (IA-15).
+    drawn: bool,
+    /// The platform whose keys [`RasterKey::Shortcut`] is routed with: the
+    /// renderer's, recorded by each frame laid out (MUI-068 SC-05, MK-12).
+    platform: KeyPlatform,
 }
 
 /// Whether Enter or OK in `zone` acts on the list's cursor `cursor`, a
@@ -738,9 +840,12 @@ impl RasterController {
                 self.reveal = true;
             }
             // Nothing of the new revision has been drawn yet, and it lifts
-            // the guard against a held Enter (CM-10).
+            // the guards against a held Enter (CM-10) and against a second
+            // shortcut outcome (MK-12a, IA-15).
             self.drawn_item = None;
+            self.drawn = false;
             self.chosen = None;
+            self.given = None;
             if let Some(open) = &mut self.menu {
                 // Chosen again only once a frame of it shows the menu
                 // (CM-13a).
@@ -828,18 +933,29 @@ impl RasterController {
 
     /// The frame being laid out draws `document`: without revisions,
     /// another document than the one a menu's entry was chosen on lifts
-    /// the guard against a held Enter (CM-10).
+    /// the guard against a held Enter (CM-10), and another document than
+    /// the one an outcome was given on lifts the guard against a second
+    /// shortcut outcome (MK-12a, IA-15).
     pub(crate) fn drawing(&mut self, document: &Document) {
-        let other = match &self.chosen {
-            Some(Chosen {
-                until: Given::Document(chosen),
-                ..
-            }) => **chosen != *document,
-            _ => false,
-        };
-        if other {
+        if matches!(&self.chosen, Some(chosen) if chosen.until.lifted_by(document)) {
             self.chosen = None;
         }
+        if matches!(&self.given, Some(given) if given.lifted_by(document)) {
+            self.given = None;
+        }
+    }
+
+    /// The platform whose keys the next shortcuts are routed with: the
+    /// renderer's, for the frame being laid out.
+    pub(crate) fn set_key_platform(&mut self, platform: KeyPlatform) {
+        self.platform = platform;
+    }
+
+    /// The platform whose keys [`RasterKey::Shortcut`] is routed with: that
+    /// of the renderer that laid out the last frame with this state,
+    /// [`KeyPlatform::Kms`] before any.
+    pub fn key_platform(&self) -> KeyPlatform {
+        self.platform
     }
 
     /// Record where the focused item is in `document`.
@@ -946,11 +1062,15 @@ impl RasterController {
     }
 
     /// Whether `key` is held while edits are in flight: one that would
-    /// act on a value the person has not seen. Edits, focus moves and
-    /// scrolling are not, nor Cancel and Interrupt.
+    /// act on a value the person has not seen, a shortcut included
+    /// (MUI-068 MK-03). Edits, focus moves and scrolling are not, nor
+    /// Cancel and Interrupt.
     fn holds(&self, key: &RasterKey) -> bool {
         match key {
-            RasterKey::Activate => true,
+            RasterKey::Activate
+            | RasterKey::Shortcut(_)
+            | RasterKey::Standard(_)
+            | RasterKey::StandardButton(_) => true,
             RasterKey::ZoomOut => !matches!(self.zone, Zone::Entry(_)),
             // A release on the menu's focused entry chooses it.
             RasterKey::Press(Target::MenuItem(index)) => self.menu_focused(*index),
@@ -997,6 +1117,7 @@ impl RasterController {
         self.reveal_cursor = false;
         self.in_view = in_view;
         self.cursor_hidden = cursor_hidden;
+        self.drawn = true;
         self.drawn_item = if in_view {
             self.focused_item_owned()
         } else {
@@ -1333,7 +1454,129 @@ impl RasterController {
             zone: self.zone,
             until: Given::on(document),
         });
+        // Nor does a shortcut give anything more on this revision (MK-12a,
+        // IA-15), as after a shortcut.
+        self.given = Some(Given::on(document));
         RasterOutcome::Command(intent)
+    }
+
+    /// Where the focus is, as the core routes a shortcut from it.
+    fn shortcut_focus(&self) -> ShortcutFocus<'_> {
+        match self.zone {
+            Zone::Collection(c) => match self.collections.get(c) {
+                Some(collection) => ShortcutFocus::Collection {
+                    widget: collection.widget(),
+                    item: collection.item(),
+                },
+                None => ShortcutFocus::Elsewhere,
+            },
+            Zone::Entry(_) => ShortcutFocus::Entry,
+            Zone::Choices | Zone::Back | Zone::Ok => ShortcutFocus::Elsewhere,
+        }
+    }
+
+    /// Whether a shortcut may give an outcome now (IA-15, MK-12a): a frame
+    /// of the revision followed was laid out, no outcome was given on it
+    /// yet, and the menu is closed (CM-17).
+    fn shortcuts_act(&self) -> bool {
+        self.drawn && self.given.is_none() && self.menu.is_none()
+    }
+
+    /// What `shortcut` gives on `document`, the one shown (MUI-068 MK-02,
+    /// SC-03 to SC-10): the core's route ([`route_shortcut`]) with this
+    /// platform's keys, under this renderer's guards; see the module's
+    /// documentation.
+    fn shortcut(&mut self, document: &Document, shortcut: &Shortcut) -> RasterOutcome {
+        if !self.shortcuts_act() || !receivable(self.platform, shortcut) {
+            return RasterOutcome::Continue;
+        }
+        let platform = self.platform;
+        let standard = |command| standard_key(platform, command);
+        let focus = self.shortcut_focus();
+        let Some(route) = route_shortcut(document, focus, shortcut, standard) else {
+            return RasterOutcome::Continue;
+        };
+        if let Some(item) = route.item() {
+            let drawn = self
+                .drawn_item
+                .as_ref()
+                .is_some_and(|(widget, shown)| (widget.as_str(), shown.as_str()) == item);
+            if !drawn {
+                // Never on a row the person has not seen focused (IA-15,
+                // MUI-029): shown first, and the next press acts (CM-05).
+                self.reveal = true;
+                return RasterOutcome::Continue;
+            }
+        }
+        let outcome = match route {
+            ShortcutRoute::Activate(event) => RasterOutcome::Select(event),
+            ShortcutRoute::Command(intent) => RasterOutcome::Command(intent),
+            ShortcutRoute::Intent(intent) => RasterOutcome::Intent(intent),
+            _ => return RasterOutcome::Continue,
+        };
+        self.given = Some(Given::on(document));
+        outcome
+    }
+
+    /// Back's or Forward's intent from the platform's own key of
+    /// `command`, or with `button` from the mouse's (MUI-068 SC-05, SC-09):
+    /// see [`RasterKey::Standard`] and [`RasterKey::StandardButton`].
+    fn standard(
+        &mut self,
+        document: &Document,
+        command: StandardCommand,
+        button: bool,
+    ) -> RasterOutcome {
+        if !self.shortcuts_act() || !commands_act(document) {
+            return RasterOutcome::Continue;
+        }
+        let action = match command {
+            StandardCommand::Back => ItemAction::Back,
+            StandardCommand::Forward => ItemAction::Forward,
+            _ => return RasterOutcome::Continue,
+        };
+        let declares = |widget: &str| {
+            document
+                .standard_commands(widget)
+                .iter()
+                .any(|declared| declared.command == command)
+        };
+        let focused = match self.zone {
+            Zone::Collection(c) => self.collections.get(c).map(Collection::widget),
+            // The entry's own keys (SC-09); the mouse's buttons edit
+            // nothing.
+            Zone::Entry(_) if !button => return RasterOutcome::Continue,
+            _ => None,
+        };
+        let widget = match focused.filter(|widget| declares(*widget)) {
+            Some(widget) => Some(widget.to_owned()),
+            None if button => {
+                let mut declaring = document
+                    .standard_command_marks()
+                    .iter()
+                    .filter(|(widget, _)| declares(widget.as_str()))
+                    .map(|(widget, _)| widget);
+                match (declaring.next(), declaring.next()) {
+                    (Some(widget), None) => Some(widget.clone()),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        let Some(widget) = widget else {
+            return RasterOutcome::Continue;
+        };
+        let intent = ItemIntent {
+            screen_id: document.screen_id().to_owned(),
+            revision: document.revision(),
+            widget,
+            action,
+        };
+        if document.check_item_intent(&intent).is_err() {
+            return RasterOutcome::Continue;
+        }
+        self.given = Some(Given::on(document));
+        RasterOutcome::Intent(intent)
     }
 
     /// Toggle the focused tree row through its expander.
@@ -1484,6 +1727,9 @@ impl RasterController {
             RasterKey::Activate => return self.activate(document),
             RasterKey::Menu => return self.open_menu(document),
             RasterKey::MenuAt(target) => return self.menu_at(document, target),
+            RasterKey::Shortcut(shortcut) => return self.shortcut(document, &shortcut),
+            RasterKey::Standard(command) => return self.standard(document, command, false),
+            RasterKey::StandardButton(command) => return self.standard(document, command, true),
             RasterKey::ShowCursor => return self.show_cursor(),
             RasterKey::Point(target) => {
                 return self
@@ -1609,6 +1855,9 @@ impl Controller for RasterController {
             menu: None,
             menu_closed: false,
             chosen: None,
+            given: None,
+            drawn: false,
+            platform: KeyPlatform::default(),
         };
         controller.sync_index(document);
         controller
@@ -1620,13 +1869,14 @@ impl Controller for RasterController {
     /// [`RasterOutcome::Entry`] on a document with a revision is an edit in
     /// flight until the host's answer, a new revision of the screen, is
     /// seen. While edits are in flight, Activate, `ZoomOut` outside an
-    /// entry and a press that would act are held: they give
-    /// [`RasterOutcome::Continue`], and only the latest is kept, until
-    /// [`RasterController::release`] gives it. An edit typed while a key is
-    /// held drops it, in key order: the person goes on typing and presses
-    /// Enter again on the value they see. Edits, focus moves, scrolling,
-    /// Cancel and Interrupt are never held. Without revisions there is no
-    /// answer to wait for, so nothing is held.
+    /// entry, a press that would act, [`RasterKey::Shortcut`],
+    /// [`RasterKey::Standard`] and [`RasterKey::StandardButton`] are held
+    /// (MUI-068 MK-03): they give [`RasterOutcome::Continue`], and only
+    /// the latest is kept, until [`RasterController::release`] gives it.
+    /// An edit typed while a key is held drops it, in key order: the person
+    /// goes on typing and presses Enter again on the value they see. Edits,
+    /// focus moves, scrolling, Cancel and Interrupt are never held. Without
+    /// revisions there is no answer to wait for, so nothing is held.
     fn handle(
         &mut self,
         document: &Document,

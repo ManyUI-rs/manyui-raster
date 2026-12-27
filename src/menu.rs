@@ -77,7 +77,9 @@ pub enum KeyPlatform {
 /// with C (on the desktop only, SC-07), X, V, A and Z for Copy, Cut,
 /// Paste, Select all and Undo. Back and Forward are Alt+Left and Alt+Right
 /// (Cmd+[ and Cmd+] on macOS) and the mouse's buttons, outside
-/// [`ShortcutKey`]'s vocabulary: `None`, as for Copy on KMS.
+/// [`ShortcutKey`]'s vocabulary: `None`, as for Copy on KMS; the host
+/// gives them as [`crate::RasterKey::Standard`] and
+/// [`crate::RasterKey::StandardButton`].
 pub fn standard_key(platform: KeyPlatform, command: StandardCommand) -> Option<Shortcut> {
     let letter = match (command, platform) {
         (StandardCommand::Copy, KeyPlatform::Desktop | KeyPlatform::MacOs) => 'c',
@@ -93,7 +95,8 @@ pub fn standard_key(platform: KeyPlatform, command: StandardCommand) -> Option<S
 /// Whether a host on `platform` receives `shortcut` (MUI-068 MK-12,
 /// IA-16): a key of the vocabulary it decodes, and not one its platform
 /// keeps or one that types text. One it does not receive is never routed
-/// and its hint is never drawn, nor given to assistive technology; its command stays reachable from the row menu.
+/// ([`crate::RasterKey::Shortcut`]) and its hint is never drawn, nor given
+/// to assistive technology; its command stays reachable from the row menu.
 ///
 /// - Every platform decodes F1 to F12, Delete, Insert, the ASCII letters
 ///   and the digits, with any of Primary, Shift and Alt (MK-16); a key

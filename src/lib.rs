@@ -185,6 +185,19 @@
 //! [`RasterOutcome::Command`]; see [`RasterController`] for the keys, the
 //! guards and revisions. A screen without commands draws and behaves as
 //! before.
+//!
+//! # Shortcuts (MUI-068)
+//!
+//! The platform gives a key of the shortcut vocabulary as
+//! [`RasterKey::Shortcut`], and Back and Forward's own keys and buttons
+//! as [`RasterKey::Standard`] and [`RasterKey::StandardButton`]. The core
+//! routes a shortcut (`manyui_core::route_shortcut`), as for the text
+//! console, and the controller gives its outcome under the renderer's
+//! guards: only keys the platform receives ([`receivable`]: on KMS never
+//! Ctrl+C, which stays Interrupt, SC-07; on macOS never Cmd+H or Cmd+M),
+//! only once a frame is presented, on a row only once a frame drew it
+//! focused, one outcome per revision, and held while edits are in flight.
+//! See [`RasterController`].
 
 mod access;
 mod canvas;
@@ -522,6 +535,12 @@ impl GraphicalRenderer {
     /// [`KeyPlatform::MacOs`] add Ctrl+C (Cmd+C) for Copy. A host's own
     /// shortcut always comes first, and a key the platform does not receive
     /// ([`receivable`]) has no hint.
+    ///
+    /// The same platform routes [`RasterKey::Shortcut`]: each frame laid
+    /// out records it in the controller it draws with, so that the
+    /// controller of the frame on screen routes the keys whose hints that
+    /// frame drew. Set it before the first draw; a change applies from the
+    /// next frame presented.
     pub fn set_key_platform(&mut self, platform: KeyPlatform) {
         self.keys = platform;
     }
@@ -1000,6 +1019,7 @@ impl GraphicalRenderer {
         if let Some(row) = plan.row_height.filter(|row| *row > 0) {
             controller.set_page_rows(u64::from(visible / row as u32));
         }
+        controller.set_key_platform(self.keys);
         controller.laid_out(page, in_view, cursor_hidden);
         controller.drawing(document);
         // The open row menu over everything else (MUI-068 CM-18), anchored
