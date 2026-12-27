@@ -9,7 +9,11 @@
 //! holding Hebrew and Arabic names, at 1024 × 768 in light and dark
 //! (MUI-057), and right-to-left screens laid out mirrored, the
 //! playground's Arabic settings example at 1024 × 768 and a tree at 800 ×
-//! 600, in light and dark (UT-20). Pixels are compared exactly.
+//! 600, in light and dark (UT-20), and the row menu of a file list,
+//! below its row with a disabled entry and a destructive one after a rule
+//! at 800 × 600 in light and dark, above its row and paged on a lower
+//! canvas in light, and right to left in light and dark (MUI-068 CM-18).
+//! Pixels are compared exactly.
 //!
 //! Every text is shaped by harfrust since MUI-057 stage 4, Latin included,
 //! so every golden changed once with it (one release note for the
@@ -25,10 +29,11 @@
 use std::path::PathBuf;
 
 use manyui_core::{
-    Align, CheckState, Choice, Column, Document, FieldValue, Labels, SecretRepeat, Shading, Sort,
-    SortDirection, StepState, TableRow, Tile, Tone, TreeRow, Widget, Window,
+    Align, CheckState, Choice, Column, Document, FieldValue, ItemCommand, Labels, SecretRepeat,
+    Shading, Shortcut, ShortcutKey, Sort, SortDirection, StandardCommand, StandardDecl, StepState,
+    TableRow, Tile, Tone, TreeRow, Widget, Window,
 };
-use manyui_raster::{ControllerGate, Fonts, GraphicalRenderer, MissingGlyphs, Style};
+use manyui_raster::{ControllerGate, Fonts, GraphicalRenderer, MissingGlyphs, RasterKey, Style};
 
 const FRENCH: Labels<'static> = Labels {
     unknown: "inconnu",
@@ -1254,6 +1259,205 @@ fn right_to_left_screens_match_their_golden_images() {
                 .draw(&mut gate, &labels)
                 .unwrap_or_else(|error| panic!("{name}: {error:?}"));
             gate.presented(token).unwrap();
+            let (w, h, rgb) = png_bytes(&renderer);
+            let path = directory.join(format!("{name}-{scheme}-{width}x{height}.png"));
+            if update {
+                write_png(&path, w, h, &rgb);
+            } else if read_png(&path) != Some((w, h, rgb)) {
+                failures.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "differs from its golden: {failures:#?}"
+    );
+}
+
+/// The labels of the right-to-left row menu: Arabic, with the key names a
+/// host gives.
+const ARABIC_MENU: Labels<'static> = Labels {
+    key_shift: "Shift",
+    key_delete: "Del",
+    key_insert: "Ins",
+    copy: "نسخ",
+    cut: "قص",
+    paste: "لصق",
+    menu_hints: "Enter للاختيار، Esc للإغلاق",
+    menu_closed: "أُغلقت القائمة: تغيّرت الشاشة",
+    ..ARABIC
+};
+
+/// A table of files, named and sized, whose row IDs are their positions.
+fn menu_table(headers: (&str, &str), rows: &[(&str, &str)]) -> Widget {
+    Widget::Table {
+        id: "files".into(),
+        columns: vec![
+            column(headers.0, Align::Start),
+            column(headers.1, Align::End),
+        ],
+        sort: None,
+        rows: rows
+            .iter()
+            .enumerate()
+            .map(|(index, (name, size))| TableRow {
+                id: format!("file-{index}"),
+                cells: vec![(*name).into(), (*size).into()],
+            })
+            .collect(),
+        window: None,
+        focused: None,
+    }
+}
+
+/// `document` with the commands of its file list (MUI-068): Copy and
+/// Paste, then the host's `labels` for RENAME on F2, OPEN, SHARE,
+/// disabled, and TRASH on Delete, destructive, declared first.
+fn with_menu_commands(document: Document, labels: [&str; 4]) -> Document {
+    let [rename, open, share, trash] = labels;
+    let command = |id: &str, label: &str| ItemCommand::new(id, label);
+    let commands = vec![
+        ItemCommand {
+            destructive: true,
+            shortcut: Some(Shortcut::new(ShortcutKey::Delete)),
+            ..command("trash", trash)
+        },
+        ItemCommand {
+            shortcut: Some(Shortcut::new(ShortcutKey::F(2))),
+            ..command("rename", rename)
+        },
+        command("open", open),
+        ItemCommand {
+            enabled: false,
+            ..command("share", share)
+        },
+    ];
+    let standard = |command| StandardDecl {
+        command,
+        enabled: true,
+        shortcut: None,
+    };
+    let standards = vec![
+        standard(StandardCommand::Copy),
+        standard(StandardCommand::Paste),
+    ];
+    document
+        .with_item_commands("files", commands)
+        .unwrap()
+        .with_standard_commands("files", standards)
+        .unwrap()
+}
+
+/// The French command labels of the file list.
+const FRENCH_COMMANDS: [&str; 4] = ["Renommer", "Ouvrir", "Partager", "Mettre à la corbeille"];
+
+/// A short file list: its first row's menu fits below it.
+fn files_menu() -> Document {
+    let rows = [
+        ("rapport-annuel.odt", "2 Mo"),
+        ("photos", "18 Mo"),
+        ("notes.txt", "4 ko"),
+    ];
+    let table = menu_table(("Nom", "Taille"), &rows);
+    let document = document("files", "Fichiers", vec![table], vec![]);
+    with_menu_commands(document, FRENCH_COMMANDS)
+}
+
+/// A long file list: its last row's menu fits only above it.
+fn long_files_menu() -> Document {
+    let names: Vec<String> = (1..=30).map(|n| format!("photo-{n:03}.jpg")).collect();
+    let rows: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "3 Mo")).collect();
+    let table = menu_table(("Nom", "Taille"), &rows);
+    let document = document("files", "Photos", vec![table], vec![]);
+    with_menu_commands(document, FRENCH_COMMANDS)
+}
+
+/// The short file list in Arabic, right to left (UT-20).
+fn right_to_left_files_menu() -> Document {
+    let rows = [
+        ("التقرير السنوي.odt", "2 MB"),
+        ("الصور", "18 MB"),
+        ("ملاحظات.txt", "4 KB"),
+    ];
+    let table = menu_table(("الاسم", "الحجم"), &rows);
+    let document = document("files", "الملفات", vec![table], vec![])
+        .with_dir(manyui_core::Direction::Rtl)
+        .with_lang("ar")
+        .unwrap();
+    let names = ["إعادة التسمية", "فتح", "مشاركة", "نقل إلى المهملات"];
+    with_menu_commands(document, names)
+}
+
+#[test]
+fn row_menus_match_their_golden_images() {
+    let update = std::env::var_os("MANYUI_RASTER_UPDATE_GOLDENS").is_some();
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    // Each case: its name, the document, the keys pressed, each on the
+    // frame before it, the labels, the canvas, and whether it is drawn in
+    // the dark scheme too.
+    let cases = [
+        (
+            "menu",
+            files_menu(),
+            vec![RasterKey::Menu],
+            FRENCH,
+            (800, 600),
+            true,
+        ),
+        (
+            "menu-above",
+            long_files_menu(),
+            vec![RasterKey::Bottom, RasterKey::Menu],
+            FRENCH,
+            (800, 600),
+            false,
+        ),
+        // Lower than the menu: paged, the focused entry on the second
+        // page.
+        (
+            "menu-paged",
+            files_menu(),
+            vec![RasterKey::Menu, RasterKey::Bottom],
+            FRENCH,
+            (480, 300),
+            false,
+        ),
+        (
+            "menu-rtl",
+            right_to_left_files_menu(),
+            vec![RasterKey::Menu, RasterKey::Next],
+            ARABIC_MENU,
+            (800, 600),
+            true,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, document, keys, labels, (width, height), dark) in cases {
+        let schemes = [("light", Style::light()), ("dark", Style::dark())];
+        let count = if dark { 2 } else { 1 };
+        for (scheme, style) in schemes.into_iter().take(count) {
+            let mut renderer = GraphicalRenderer::new(
+                Fonts::noto_sans().unwrap(),
+                style,
+                MissingGlyphs::Replace,
+                width,
+                height,
+                None,
+            )
+            .unwrap();
+            let mut gate = ControllerGate::new(document.clone()).unwrap();
+            let token = renderer
+                .draw(&mut gate, &labels)
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            gate.presented(token).unwrap();
+            for key in &keys {
+                let outcome = gate.handle(key.clone());
+                assert!(outcome.is_ok(), "{name} {key:?}: {outcome:?}");
+                let token = renderer
+                    .draw(&mut gate, &labels)
+                    .unwrap_or_else(|error| panic!("{name} {key:?}: {error:?}"));
+                gate.presented(token).unwrap();
+            }
             let (w, h, rgb) = png_bytes(&renderer);
             let path = directory.join(format!("{name}-{scheme}-{width}x{height}.png"));
             if update {
