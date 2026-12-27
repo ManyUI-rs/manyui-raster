@@ -2304,6 +2304,9 @@ fn encode(text: &str) -> String {
 }
 
 #[cfg(test)]
+mod shortcut_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use manyui_core::{Choice, Widget};
