@@ -39,7 +39,7 @@ use std::borrow::Cow;
 
 use manyui_core::{
     menu_separator_before, menu_title, CommandName, Document, Labels, MenuEntry, Shortcut,
-    ShortcutKey, StandardCommand, Widget,
+    ShortcutKey, StandardCommand,
 };
 
 use crate::font::Weight;
@@ -161,35 +161,9 @@ impl Menu {
     }
 }
 
-/// Whether `shortcut` is a letter or digit alone, or with Shift (MUI-061
-/// IA-13), which never acts on a screen holding text marked literal
-/// (UT-13) or untrusted (MUI-043), where what a person types may be read
-/// off the screen: its hint is not shown there (IA-16).
-fn bare_refused(document: &Document, shortcut: &Shortcut) -> bool {
-    let bare = !shortcut.primary
-        && !shortcut.alt
-        && matches!(shortcut.key, ShortcutKey::Letter(_) | ShortcutKey::Digit(_));
-    if !bare {
-        return false;
-    }
-    let mut pending: Vec<&Widget> = vec![document.root()];
-    pending.extend(document.footer());
-    let mut untrusted = false;
-    while let Some(widget) = pending.pop() {
-        match widget {
-            Widget::Untrusted { .. } => untrusted = true,
-            Widget::Group { children, .. } => pending.extend(children),
-            _ => {}
-        }
-    }
-    untrusted
-        || !document.literals().is_empty()
-        || !document.literal_columns().is_empty()
-        || !document.untrusted_columns().is_empty()
-}
-
 /// The hint of `entry` (MK-19): its host's key, else the platform's key of
-/// its standard command, the first that acts on this screen.
+/// its standard command, the first that acts on this screen
+/// (`manyui_core::MenuEntry::hint`).
 fn entry_hint(
     document: &Document,
     platform: KeyPlatform,
@@ -197,8 +171,11 @@ fn entry_hint(
     entry: &MenuEntry,
 ) -> Option<String> {
     let standard = |command| standard_key(platform, command);
-    let acts = |shortcut: &Shortcut| !bare_refused(document, shortcut);
-    entry.hint(labels, standard, acts)
+    // Every key of the vocabulary reaches this renderer: the core already
+    // hides a letter alone on a screen holding literal or untrusted text
+    // (`manyui_core::bare_shortcut_refused`). The desktop's filter for the
+    // keys macOS keeps, Cmd+H and Cmd+M (MK-12), comes in stage 5.
+    entry.hint(document, labels, standard, |_| true)
 }
 
 /// The target of a menu in words (CM-04), as the document holds it
