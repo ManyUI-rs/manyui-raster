@@ -159,6 +159,32 @@
 //! against those of the frame on screen, and turns presses and releases
 //! into keys with [`Clicks`]. The cursor is a sprite the renderer draws on
 //! the canvas ([`GraphicalRenderer::set_cursor`]), with its damage.
+//!
+//! # Row menus (MUI-068 §7, CM-18)
+//!
+//! On a screen whose tree, table or tiles declares item commands
+//! (`Document::with_item_commands`) or Copy, Cut and Paste
+//! (`Document::with_standard_commands`), [`RasterKey::Menu`] (the
+//! platform's Shift+F10 and Menu key) and [`RasterKey::MenuAt`] (a
+//! secondary click, [`Clicks::secondary`]) open the menu of a row or tile:
+//! a box drawn in the frame, over everything else, with a border and no
+//! shadow or effect, within the canvas; below the focused row when it
+//! fits, else above it, else from the top of the canvas, and paged around
+//! its focused entry when it is taller than the canvas, whole entries only,
+//! a triangle marking where more are. Its title is the row's first cell or
+//! the tile's label (CM-04); each entry is its label, then the hint of its
+//! shortcut at the end of the line ([`shortcut_hint`], with the platform's
+//! keys of the standard commands, [`GraphicalRenderer::set_key_platform`]);
+//! the focused entry is filled and marked with a triangle, a disabled one
+//! is muted and marked unavailable (CM-07), and destructive commands come
+//! last after a rule (IA-24). A right-to-left document mirrors it (UT-20).
+//! While it is open its entries ([`Target::MenuItem`]), its box and what is
+//! outside it ([`Target::OutsideMenu`]) are the frame's only pointer
+//! targets, and the accessibility tree holds a [`Role::Menu`] of
+//! [`Role::MenuItem`]s with the focus in it. Choosing an entry gives
+//! [`RasterOutcome::Command`]; see [`RasterController`] for the keys, the
+//! guards and revisions. A screen without commands draws and behaves as
+//! before.
 
 mod access;
 mod canvas;
@@ -167,6 +193,7 @@ mod drawing;
 mod font;
 mod layout;
 mod logo;
+mod menu;
 #[cfg(feature = "private")]
 mod private;
 mod style;
@@ -182,6 +209,8 @@ mod drawing_tests;
 mod entry_tests;
 #[cfg(test)]
 mod instrument_tests;
+#[cfg(test)]
+mod menu_tests;
 #[cfg(test)]
 mod mirror_tests;
 #[cfg(test)]
@@ -206,6 +235,7 @@ pub use font::{
 pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
 pub use manyui_gate::{FocusCause, FrameToken, GateError};
+pub use menu::{shortcut_hint, standard_key, KeyPlatform};
 #[cfg(feature = "private")]
 pub use private::{PrivateFrame, PrivatePixels};
 pub use style::{
@@ -416,6 +446,9 @@ pub struct GraphicalRenderer {
     /// The pixels of the strokes already drawn, per drawing area: off
     /// until [`Self::set_stroke_cache`].
     strokes: drawing::StrokeCache,
+    /// The platform's keys of the standard commands, for the row menu's
+    /// hints.
+    keys: KeyPlatform,
 }
 
 impl GraphicalRenderer {
@@ -477,7 +510,22 @@ impl GraphicalRenderer {
             access: AccessTree::default(),
             cursor: None,
             strokes: drawing::StrokeCache::default(),
+            keys: KeyPlatform::default(),
         })
+    }
+
+    /// The platform whose keys of the standard commands the row menu shows
+    /// as hints, and gives assistive technology as keyboard shortcuts
+    /// (MUI-068 SC-05, SC-07): [`KeyPlatform::Kms`] by default, where
+    /// Ctrl+C stays Interrupt; [`KeyPlatform::Desktop`] adds Ctrl+C for
+    /// Copy. A host's own shortcut always comes first.
+    pub fn set_key_platform(&mut self, platform: KeyPlatform) {
+        self.keys = platform;
+    }
+
+    /// The platform whose keys the row menu shows.
+    pub fn key_platform(&self) -> KeyPlatform {
+        self.keys
     }
 
     /// The area a tiles widget is drawn in: width, height in pixels. Hosts
@@ -771,6 +819,9 @@ impl GraphicalRenderer {
     /// left out when scrolled away.
     fn targets_of(&self, document: &Document, plan: &layout::Plan, page: RasterPage) -> Targets {
         let (width, height) = (self.canvas.width() as i32, self.canvas.height() as i32);
+        if let Some(menu) = &plan.menu {
+            return self.menu_targets(document, menu);
+        }
         let dy = content_dy(plan, page);
         let entries = plan
             .targets
@@ -836,6 +887,43 @@ impl GraphicalRenderer {
         .with_carets(plan.entry_hits.clone())
     }
 
+    /// The targets of a frame showing a row menu (MUI-068 CM-17): what is
+    /// outside the box, the box, then its entries drawn, so that the rows
+    /// under it take no press and no pen.
+    fn menu_targets(&self, document: &Document, menu: &menu::MenuPlan) -> Targets {
+        let (width, height) = (self.canvas.width() as i32, self.canvas.height() as i32);
+        let on_canvas = |(x, y, w, h): (i32, i32, i32, i32)| {
+            let (x0, y0) = (x.max(0), y.max(0));
+            let (x1, y1) = ((x + w).min(width), (y + h).min(height));
+            (x1 > x0 && y1 > y0).then(|| PixelRect {
+                x: x0 as u32,
+                y: y0 as u32,
+                width: (x1 - x0) as u32,
+                height: (y1 - y0) as u32,
+            })
+        };
+        let entry = |target: Target, id: String, rect: PixelRect| controller::TargetEntry {
+            target,
+            id,
+            widget: String::new(),
+            rect,
+        };
+        let mut entries = Vec::new();
+        if let Some(rect) = on_canvas((0, 0, width, height)) {
+            entries.push(entry(Target::OutsideMenu, "manyui.outside-menu".into(), rect));
+        }
+        if let Some(rect) = on_canvas(menu.rect) {
+            entries.push(entry(Target::Menu, "manyui.menu".into(), rect));
+        }
+        for (index, item) in menu.items.iter().enumerate() {
+            if let Some(rect) = item.rect.and_then(on_canvas) {
+                entries.push(entry(Target::MenuItem(index), item.key.clone(), rect));
+            }
+        }
+        let screen = document.screen_id().to_owned();
+        Targets::new(screen, document.revision(), entries)
+    }
+
     /// Lay `document` out with `controller`, a copy the gate lent, and
     /// choose the scroll offset; the copy records the page.
     fn lay_out(
@@ -847,7 +935,7 @@ impl GraphicalRenderer {
     ) -> Result<(layout::Plan, RasterPage), DrawError> {
         controller.follow(document);
         let size = (self.canvas.width(), self.canvas.height());
-        let plan = layout::plan(
+        let mut plan = layout::plan(
             &mut self.engine,
             &self.look,
             labels,
@@ -906,6 +994,47 @@ impl GraphicalRenderer {
             controller.set_page_rows(u64::from(visible / row as u32));
         }
         controller.laid_out(page, in_view, cursor_hidden);
+        controller.drawing(document);
+        // The open row menu over everything else (MUI-068 CM-18), anchored
+        // to the focused row as drawn in the content area; or, once, why a
+        // revision closed it (CM-13).
+        let dy = content_dy(&plan, page);
+        if let Some(open) = controller.menu_mut() {
+            let anchor = plan
+                .item_focus
+                .map(|(top, bottom)| (top + dy, bottom + dy))
+                .filter(|(top, bottom)| *bottom > plan.area.0 && *top < plan.area.1);
+            let place = menu::Place {
+                anchor,
+                column: plan.column,
+                canvas: size,
+            };
+            let (ops, laid) = menu::lay_out(
+                &mut self.engine,
+                &self.look,
+                labels,
+                document,
+                open,
+                self.keys,
+                place,
+            )?;
+            // This frame shows the focused entry: once it is presented,
+            // Enter may choose it (CM-10).
+            open.drawn = open.focused;
+            plan.fixed.extend(ops);
+            plan.menu = Some(laid);
+        } else if controller.take_menu_closed() {
+            let (ops, notice) = menu::notice(
+                &mut self.engine,
+                &self.look,
+                labels,
+                document,
+                plan.area,
+                plan.column,
+            )?;
+            plan.fixed.extend(ops);
+            plan.notice = Some(notice);
+        }
         Ok((plan, page))
     }
 }

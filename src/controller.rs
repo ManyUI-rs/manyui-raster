@@ -98,15 +98,57 @@
 //! [`RasterController::release`] or [`RasterKey::ReleaseHeld`] gives it
 //! once every answer has arrived. Cancel and Interrupt are never held.
 //! Without revisions nothing is held.
+//!
+//! # The row menu (MUI-068 §7, CM-18)
+//!
+//! On a screen that declares item commands, or Copy, Cut or Paste, for a
+//! tree, table or tiles, [`RasterKey::Menu`] (Shift+F10 and the Menu key)
+//! opens the menu of the focused row or tile, once a frame has drawn it
+//! whole in view; otherwise it scrolls it into view and opens nothing
+//! (CM-05). [`RasterKey::MenuAt`] (a secondary click) focuses the row or
+//! tile under the pointer and opens its menu. A row with no applicable
+//! command opens none (CM-06), and neither does a screen without
+//! commands: there both keys do nothing at all (CM-20). The menu is
+//! renderer state (IA-23): its entries are the commands the document
+//! declares for the row, Copy, Cut and Paste first, then the host's in
+//! its order, then its destructive ones (CM-01, SC-11, IA-24).
+//!
+//! While it is open, every key is the menu's (CM-17): Previous and Next
+//! move between enabled entries without wrapping, Top and Bottom go to the
+//! first and the last (CM-09); Activate chooses the focused entry once a
+//! frame of the revision followed has shown it focused (CM-10, CM-13a),
+//! and gives a [`RasterOutcome::Command`], checked with
+//! `Document::check_command_intent` (CM-02); Cancel, Tab and Shift+Tab
+//! close it and give nothing, so that one Escape leaves one level
+//! (CM-11); Interrupt closes it and is still [`RasterOutcome::Interrupt`].
+//! A printable key, an edit, the scroll, sort and tree keys do nothing:
+//! the rows under the menu are not focusable, scrollable or clickable, and
+//! there is no type-ahead and no access key (CM-09, CM-17). A press on an
+//! entry ([`Target::MenuItem`]) focuses it, and its release chooses it; a
+//! disabled entry is never chosen and leaves the menu open (CM-07); a
+//! press outside the box ([`Target::OutsideMenu`]) closes the menu and does
+//! nothing else (CM-11). When the menu closes, the focus is on the row it
+//! was opened on, which kept it (CM-12).
+//!
+//! Once an entry has been chosen, Activate in the zone the menu closed
+//! onto gives nothing until a new revision is followed, or, without
+//! revisions, another document of the screen is drawn: a held Enter's
+//! repeats never activate the row under the menu (CM-10). A new revision
+//! keeps the menu open only while it still holds its row, focused, with
+//! the same entries (CM-13), and an entry acts again only once a frame of
+//! that revision has shown it (CM-13a). Otherwise the menu closes, a key
+//! that arrives with that revision gives nothing, and the next frame says
+//! why, once (`Labels::menu_closed`), to assistive technology too.
 
 use manyui_core::{
-    CaretMove, Document, EntryIntent, ItemAction, ItemIntent, ListFocus, ListKey, Screen, Select,
-    TextEdit, TileFocus, TileKey, Widget,
+    CaretMove, CommandIntent, Document, EntryIntent, ItemAction, ItemIntent, ListFocus, ListKey,
+    Screen, Select, TextEdit, TileFocus, TileKey, Widget,
 };
 use manyui_gate::{Controller, FocusCause, FocusRefused, KeyKind, StaleScreen};
 
 use crate::canvas::PixelRect;
 use crate::drawing::DrawingArea;
+use crate::menu::{self, Menu};
 
 /// What a pointer can hit in a drawn frame. A choice is its index among
 /// the document's choices, in the order of `Document::choice_screen`. A
@@ -134,15 +176,31 @@ pub enum Target {
     /// press puts the caret; elsewhere it is the document's caret. Two
     /// targets of the same entry are the same place whatever their caret.
     Entry { entry: usize, caret: u32 },
+    /// The open row menu's box, outside its entries (MUI-068 CM-18): a
+    /// press there does nothing.
+    Menu,
+    /// Entry `index` of the open row menu, in the menu's order: a press
+    /// focuses it, and its release chooses it. A disabled entry is a target
+    /// too, so that a press on it leaves the menu open (CM-07).
+    MenuItem(usize),
+    /// Everywhere outside the open row menu's box: a press closes the
+    /// menu and does nothing else (CM-11).
+    OutsideMenu,
 }
 
 impl Target {
     /// Whether one click acts on it: every target but a list row, a tree
-    /// or table row, a tile and a text entry, which a press alone acts on.
+    /// or table row, a tile and a text entry, which a press alone acts on,
+    /// and the row menu's box and what is outside it, where a press does
+    /// all there is to do.
     pub fn is_button(self) -> bool {
         !matches!(
             self,
-            Target::Row(_) | Target::Item { .. } | Target::Entry { .. }
+            Target::Row(_)
+                | Target::Item { .. }
+                | Target::Entry { .. }
+                | Target::Menu
+                | Target::OutsideMenu
         )
     }
 
@@ -236,6 +294,21 @@ pub enum RasterKey {
     /// Enter itself sends it through
     /// [`crate::HostActivation::reveal_focused_choice`].
     ShowCursor,
+    /// Open the menu of the focused row or tile (MUI-068 CM-03): the
+    /// platform gives it for Shift+F10, the Menu key and AccessKit's
+    /// `ShowContextMenu` on a row, never for a printable key. It opens
+    /// once a frame has drawn the row whole in view, else that frame
+    /// scrolls to it first (CM-05); nothing on a row without commands
+    /// (CM-06), on a screen without commands, nor while a text entry,
+    /// the list or a button has the focus. A navigation.
+    Menu,
+    /// A secondary click (right click, Ctrl+click on macOS, a long press)
+    /// on `target` of the frame on screen (MUI-068 CM-03, CM-20): on a row
+    /// or tile, focus it, as [`Self::Point`], and open its menu; with the
+    /// menu open, close it, as a press outside. On a screen without
+    /// commands, and on any other target, nothing at all. See
+    /// [`Clicks::secondary`]. A navigation.
+    MenuAt(Target),
 }
 
 /// What a key gave. More variants may come: match with a wildcard arm.
@@ -260,6 +333,13 @@ pub enum RasterOutcome {
     Entry(EntryIntent),
     Cancel,
     Interrupt,
+    /// An entry of the row menu, chosen (MUI-061 IA-03, MUI-068 CM-02,
+    /// SC-03): an item command or a standard command on its target,
+    /// checked against the document shown with
+    /// `Document::check_command_intent`. The application checks it again
+    /// and decides; it confirms a destructive one on a screen of its own
+    /// (IA-04). An action.
+    Command(CommandIntent),
 }
 
 /// What a draw laid out: scroll bounds, in pixels. No document text.
@@ -321,6 +401,37 @@ pub(crate) struct EntryHit {
     /// The entry's index, as in [`Target::Entry`].
     pub entry: usize,
     pub carets: Vec<(u32, i32)>,
+}
+
+/// What lifts the guard against a held Enter's repeats after a menu's
+/// entry was chosen (MUI-068 CM-10).
+#[derive(Clone, Debug)]
+enum Given {
+    /// A new revision of the screen, as [`RasterController::follow`] sees
+    /// it.
+    Revision,
+    /// On a document without revisions, another document of the screen,
+    /// drawn: this is the one the entry was chosen on.
+    Document(Box<Document>),
+}
+
+impl Given {
+    /// What lifts the guard set on `document`: its next revision, or,
+    /// without revisions, another document drawn.
+    fn on(document: &Document) -> Self {
+        match document.revision() {
+            Some(_) => Self::Revision,
+            None => Self::Document(Box::new(document.clone())),
+        }
+    }
+}
+
+/// A menu's entry was chosen: until what lifts it, Activate in the zone
+/// the menu closed onto gives nothing (CM-10).
+#[derive(Clone, Debug)]
+struct Chosen {
+    zone: Zone,
+    until: Given,
 }
 
 /// The focus of one tree, table or tiles.
@@ -512,6 +623,17 @@ pub struct RasterController {
     edits_in_flight: u32,
     /// The one key held while edits are in flight.
     held: Option<RasterKey>,
+    /// The focused row or tile, widget and item, that the frame laid out
+    /// with this state drew whole in view: the menu key opens its menu
+    /// only then (MUI-068 CM-05).
+    drawn_item: Option<(String, String)>,
+    /// The open row menu, renderer state (MUI-061 IA-23).
+    menu: Option<Menu>,
+    /// A new revision closed the menu: the next frame says so, once
+    /// (MUI-068 CM-13).
+    menu_closed: bool,
+    /// A menu's entry was chosen: the guard against a held Enter (CM-10).
+    chosen: Option<Chosen>,
 }
 
 /// Whether Enter or OK in `zone` acts on the list's cursor `cursor`, a
@@ -610,8 +732,18 @@ impl RasterController {
             if self.focused_item_owned() != before {
                 self.reveal = true;
             }
+            // Nothing of the new revision has been drawn yet, and it lifts
+            // the guard against a held Enter (CM-10).
+            self.drawn_item = None;
+            self.chosen = None;
+            if let Some(open) = &mut self.menu {
+                // Chosen again only once a frame of it shows the menu
+                // (CM-13a).
+                open.drawn = None;
+            }
         }
         self.sync_index(document);
+        self.follow_menu(document);
         let screen = document.choice_screen();
         if screen == self.screen {
             return;
@@ -640,6 +772,69 @@ impl RasterController {
     fn focused_item_owned(&self) -> Option<(String, String)> {
         self.focused_item()
             .map(|(widget, item)| (widget.to_owned(), item.to_owned()))
+    }
+
+    /// The open menu on the document followed (MUI-068 CM-13): kept only
+    /// while it holds the menu's row, focused, with the same entries (IDs,
+    /// labels, enabled states, destructive marks, applicability, keys);
+    /// otherwise closed, the focus on its row as MUI-027 has it (CM-12),
+    /// and the next frame says why, once.
+    fn follow_menu(&mut self, document: &Document) {
+        let Some(open) = &self.menu else {
+            return;
+        };
+        let target = (open.widget.as_str(), open.item.as_str());
+        let kept = self.focused_item() == Some(target)
+            && menu::entries(document, target.0, target.1) == open.entries;
+        if !kept {
+            self.menu = None;
+            self.menu_closed = true;
+        }
+    }
+
+    /// Whether entry `index` of the open menu has the focus.
+    fn menu_focused(&self, index: usize) -> bool {
+        self.menu.as_ref().and_then(|open| open.focused) == Some(index)
+    }
+
+    /// Whether Activate is a held Enter's repeat: a menu's entry was
+    /// chosen in this zone, and no new revision has come since (CM-10).
+    fn repeat(&self) -> bool {
+        matches!(&self.chosen, Some(chosen) if chosen.zone == self.zone)
+    }
+
+    /// The row or tile whose menu is open, widget and item (MUI-068
+    /// CM-04).
+    pub fn menu_target(&self) -> Option<(&str, &str)> {
+        let open = self.menu.as_ref()?;
+        Some((open.widget.as_str(), open.item.as_str()))
+    }
+
+    /// The open menu, to lay out.
+    pub(crate) fn menu_mut(&mut self) -> Option<&mut Menu> {
+        self.menu.as_mut()
+    }
+
+    /// Whether this frame says why a menu closed by itself (CM-13): true
+    /// once, then false in the state that drew it.
+    pub(crate) fn take_menu_closed(&mut self) -> bool {
+        std::mem::take(&mut self.menu_closed)
+    }
+
+    /// The frame being laid out draws `document`: without revisions,
+    /// another document than the one a menu's entry was chosen on lifts
+    /// the guard against a held Enter (CM-10).
+    pub(crate) fn drawing(&mut self, document: &Document) {
+        let other = match &self.chosen {
+            Some(Chosen {
+                until: Given::Document(chosen),
+                ..
+            }) => **chosen != *document,
+            _ => false,
+        };
+        if other {
+            self.chosen = None;
+        }
     }
 
     /// Record where the focused item is in `document`.
@@ -752,6 +947,8 @@ impl RasterController {
         match key {
             RasterKey::Activate => true,
             RasterKey::ZoomOut => !matches!(self.zone, Zone::Entry(_)),
+            // A release on the menu's focused entry chooses it.
+            RasterKey::Press(Target::MenuItem(index)) => self.menu_focused(*index),
             RasterKey::Press(target) => {
                 !matches!(target, Target::Entry { .. }) && self.is_focused(*target)
             }
@@ -795,6 +992,11 @@ impl RasterController {
         self.reveal_cursor = false;
         self.in_view = in_view;
         self.cursor_hidden = cursor_hidden;
+        self.drawn_item = if in_view {
+            self.focused_item_owned()
+        } else {
+            None
+        };
         if in_view {
             if let Zone::Collection(c) = self.zone {
                 if let Some(collection) = self.collections.get_mut(c) {
@@ -972,6 +1174,8 @@ impl RasterController {
             Target::Ok if self.ok => self.zone = Zone::Ok,
             Target::Back if self.back => self.zone = Zone::Back,
             Target::Ok | Target::Back => return None,
+            // Only an open menu has these.
+            Target::Menu | Target::MenuItem(_) | Target::OutsideMenu => return None,
             Target::Entry { entry, caret } => {
                 let at = self.entries.iter().position(|focus| focus.index == entry)?;
                 self.zone = Zone::Entry(at);
@@ -1014,6 +1218,117 @@ impl RasterController {
             (Target::Entry { entry: a, .. }, Some(Target::Entry { entry: b, .. })) => a == b,
             (a, b) => Some(a) == b,
         }
+    }
+
+    /// Open the menu of the focused row or tile (MUI-068 CM-03 to CM-06):
+    /// only on a screen with a row menu, on a row a frame drew whole in
+    /// view, else scrolled into view first; only when it has an entry.
+    fn open_menu(&mut self, document: &Document) -> RasterOutcome {
+        if !menu::has_menus(document) {
+            return RasterOutcome::Continue;
+        }
+        let Some((widget, item)) = self.focused_item_owned() else {
+            return RasterOutcome::Continue;
+        };
+        if self.drawn_item.as_ref() != Some(&(widget.clone(), item.clone())) {
+            // Shown first; the next press, once it is seen, opens (CM-05).
+            self.reveal = true;
+            return RasterOutcome::Continue;
+        }
+        let entries = menu::entries(document, &widget, &item);
+        if !entries.is_empty() {
+            self.menu = Some(Menu::new(widget, item, entries));
+        }
+        RasterOutcome::Continue
+    }
+
+    /// A secondary click on `target` (CM-03, CM-20): on a row or tile of a
+    /// screen with a row menu, focus it and open its menu; nothing
+    /// elsewhere. The pointer names the item the frame on screen drew, so
+    /// the menu opens at once.
+    fn menu_at(&mut self, document: &Document, target: Target) -> RasterOutcome {
+        if !menu::has_menus(document) || !matches!(target, Target::Item { .. }) {
+            return RasterOutcome::Continue;
+        }
+        let Some(outcome) = self.point(document, target) else {
+            return RasterOutcome::Continue;
+        };
+        if let Some((widget, item)) = self.focused_item_owned() {
+            let entries = menu::entries(document, &widget, &item);
+            if !entries.is_empty() {
+                self.menu = Some(Menu::new(widget, item, entries));
+            }
+        }
+        outcome
+    }
+
+    /// A key while the row menu is open; see the module's documentation.
+    fn menu_key(&mut self, document: &Document, key: RasterKey) -> RasterOutcome {
+        let Some(open) = self.menu.as_mut() else {
+            return RasterOutcome::Continue;
+        };
+        match key {
+            RasterKey::Previous => open.step(false),
+            RasterKey::Next => open.step(true),
+            RasterKey::Top => open.edge(false),
+            RasterKey::Bottom => open.edge(true),
+            RasterKey::Activate => return self.choose(document),
+            RasterKey::Point(Target::MenuItem(index)) => open.point(index),
+            RasterKey::Press(Target::MenuItem(index)) => {
+                if open.focused == Some(index) {
+                    return self.choose(document);
+                }
+                open.point(index);
+            }
+            // The box outside its entries.
+            RasterKey::Point(Target::Menu) | RasterKey::Press(Target::Menu) => {}
+            // One Escape leaves one level; a press outside the menu closes
+            // it and does nothing else (CM-11).
+            RasterKey::Cancel
+            | RasterKey::NextZone
+            | RasterKey::PreviousZone
+            | RasterKey::Point(_)
+            | RasterKey::Press(_)
+            | RasterKey::MenuAt(_) => self.menu = None,
+            RasterKey::Interrupt => {
+                self.menu = None;
+                return RasterOutcome::Interrupt;
+            }
+            // No type-ahead, no access key, and the rows under the menu
+            // neither move, scroll nor sort (CM-09, CM-17).
+            _ => {}
+        }
+        RasterOutcome::Continue
+    }
+
+    /// Enter on the open menu: the command of its focused entry, enabled,
+    /// once a frame of the revision followed has shown it focused (CM-07,
+    /// CM-10, CM-13a), checked against `document` (CM-02). The menu then
+    /// closes, the focus on its row (CM-12), and Activate in that zone
+    /// gives nothing until a new revision (CM-10).
+    fn choose(&mut self, document: &Document) -> RasterOutcome {
+        let Some(open) = &self.menu else {
+            return RasterOutcome::Continue;
+        };
+        let Some(entry) = open.chosen() else {
+            return RasterOutcome::Continue;
+        };
+        let intent = CommandIntent {
+            screen_id: document.screen_id().to_owned(),
+            revision: document.revision(),
+            widget: open.widget.clone(),
+            target: entry.target.clone(),
+            command: entry.command.clone(),
+        };
+        if document.check_command_intent(&intent).is_err() {
+            return RasterOutcome::Continue;
+        }
+        self.menu = None;
+        self.chosen = Some(Chosen {
+            zone: self.zone,
+            until: Given::on(document),
+        });
+        RasterOutcome::Command(intent)
     }
 
     /// Toggle the focused tree row through its expander.
@@ -1158,7 +1473,12 @@ impl RasterController {
         match key {
             RasterKey::Cancel => return RasterOutcome::Cancel,
             RasterKey::Interrupt => return RasterOutcome::Interrupt,
+            // A held Enter's repeat after a menu's entry was chosen, in the
+            // zone it closed onto, until a new revision (CM-10).
+            RasterKey::Activate if self.repeat() => return RasterOutcome::Continue,
             RasterKey::Activate => return self.activate(document),
+            RasterKey::Menu => return self.open_menu(document),
+            RasterKey::MenuAt(target) => return self.menu_at(document, target),
             RasterKey::ShowCursor => return self.show_cursor(),
             RasterKey::Point(target) => {
                 return self
@@ -1280,6 +1600,10 @@ impl Controller for RasterController {
             scrolls: Vec::new(),
             edits_in_flight: 0,
             held: None,
+            drawn_item: None,
+            menu: None,
+            menu_closed: false,
+            chosen: None,
         };
         controller.sync_index(document);
         controller
@@ -1309,7 +1633,12 @@ impl Controller for RasterController {
         if matches!(key, RasterKey::ReleaseHeld) {
             return self.release(document);
         }
+        let had_menu = self.menu.is_some();
         self.follow(document);
+        if had_menu && self.menu.is_none() && key != RasterKey::Interrupt {
+            // Meant for the menu, which this revision closed (CM-13).
+            return Ok(RasterOutcome::Continue);
+        }
         if self.edits_in_flight == 0 {
             // Held, then not released before this key: the person has gone
             // on, so it is dropped rather than acted on late.
@@ -1317,6 +1646,12 @@ impl Controller for RasterController {
         } else if self.holds(&key) {
             self.held = Some(key);
             return Ok(RasterOutcome::Continue);
+        }
+        if self.menu.is_some() {
+            // Every key is the menu's (CM-17).
+            let outcome = self.menu_key(document, key);
+            self.sync_index(document);
+            return Ok(outcome);
         }
         if acknowledges(self.zone, &key) {
             self.cursor_moved = false;
@@ -1474,8 +1809,12 @@ impl Clicks {
             self.last = None;
             return None;
         };
-        // A press in a text entry already placed the caret.
-        if matches!(target, Target::Entry { .. }) {
+        // A press in a text entry already placed the caret, and one on the
+        // row menu's box or outside it did all there is to do.
+        if matches!(
+            target,
+            Target::Entry { .. } | Target::Menu | Target::OutsideMenu
+        ) {
             self.last = None;
             return None;
         }
@@ -1492,6 +1831,15 @@ impl Clicks {
                 None
             }
         }
+    }
+
+    /// A secondary press (right click, Ctrl+click on macOS, a long press
+    /// on touch) over `target` (MUI-068 CM-03): [`RasterKey::MenuAt`], which
+    /// opens the menu of a row or tile, and closes an open menu. It forgets
+    /// any primary press. `None` over nothing.
+    pub fn secondary(&mut self, target: Option<Target>) -> Option<RasterKey> {
+        self.reset();
+        target.map(RasterKey::MenuAt)
     }
 
     /// Forget any press, after a key, a new screen or a loss.
@@ -1676,6 +2024,9 @@ impl Targets {
                 Target::Expander { .. } => {
                     format!("{}/{}/+", encode(&entry.widget), encode(&entry.id))
                 }
+                Target::Menu => "manyui.menu".to_owned(),
+                Target::MenuItem(index) => format!("manyui.menu/{index}"),
+                Target::OutsideMenu => "manyui.outside-menu".to_owned(),
             };
             let r = entry.rect;
             line.push_str(&format!(" {id}@{},{},{},{}", r.x, r.y, r.width, r.height));

@@ -34,6 +34,19 @@
 //! drawing name it; the tree or table equivalent to them holds every
 //! entry. The footer's widgets come last. The focused node is the
 //! controller's focus as the frame drew it.
+//!
+//! # The row menu (MUI-068 CM-18)
+//!
+//! While a row menu is open, the window's last child is a [`Role::Menu`]
+//! named by its target (CM-04), holding one [`Role::MenuItem`] per entry,
+//! in the menu's order, named by its label, `disabled` when it cannot be
+//! chosen (CM-07), with its [`AccessNode::keyboard_shortcut`] when one is
+//! shown (MK-21), its position in the menu, and `offscreen` when the page
+//! shown leaves it out (CM-16). The focus is on the focused entry, else on
+//! the menu (CM-18), and the nodes under the menu have no action (CM-17).
+//! When the menu closes, the focus is the row's again (CM-12). A frame
+//! that says why a revision closed a menu holds a [`Role::Status`] with
+//! that text (CM-13), once.
 
 use manyui_core::{
     elapsed_text_with, escape_untrusted, filter_text_with, link_text, pager_text, progress_amount,
@@ -43,6 +56,7 @@ use manyui_core::{
 
 use crate::controller::{collections, picks_cursor, text_entries, Target, Zone};
 use crate::layout::{Plan, PlanBox, PlanTarget};
+use crate::menu::MenuPlan;
 use crate::RasterPage;
 
 /// What a node is.
@@ -97,6 +111,16 @@ pub enum Role {
     /// its caret ([`AccessNode::caret`]). It takes the focus and a press
     /// ([`crate::Target::Entry`]) while it is enabled.
     TextInput,
+    /// An open row menu (MUI-068 CM-18): named by its target, holding its
+    /// entries. The focus is in it while it is open.
+    Menu,
+    /// An entry of the row menu: named by its label, disabled when it
+    /// cannot be chosen, with its keyboard shortcut. A press
+    /// ([`crate::Target::MenuItem`]) focuses it and its release chooses it.
+    MenuItem,
+    /// A notice said once, without moving the focus, such as why a
+    /// revision closed the row menu (CM-13): a polite live region.
+    Status,
 }
 
 /// A rectangle on the canvas, in pixels. It may lie outside the canvas, or
@@ -127,8 +151,10 @@ pub struct AccessNode {
     /// Stable across frames for the same widget, item or choice: `window`,
     /// `title`, `product`, `widget:<id>`, `choice:<id>`, `manyui.ok`,
     /// `manyui.back`, `item:<widget>/<item>`, `header:<widget>`,
-    /// `header:<widget>/<column>`, `cell:<widget>/<item>/<column>`. IDs
-    /// are the document's, public.
+    /// `header:<widget>/<column>`, `cell:<widget>/<item>/<column>`, and
+    /// for the row menu `menu`, `menuitem:<widget>/<command>` (a standard
+    /// command as `manyui.copy`, `manyui.cut`, `manyui.paste`) and
+    /// `menu.closed`. IDs are the document's, public.
     pub key: String,
     pub role: Role,
     /// What the node is called: its text, label or cells.
@@ -171,6 +197,9 @@ pub struct AccessNode {
     pub caret: Option<u32>,
     /// The pointer target that acts on it, as keys and clicks do.
     pub target: Option<Target>,
+    /// A menu item's shortcut as the menu draws it (MUI-068 MK-21), such
+    /// as `F2` or `Ctrl+Ins`: one the platform receives, else none.
+    pub keyboard_shortcut: Option<String>,
     pub actions: Actions,
     /// Indices of the children, in reading order.
     pub children: Vec<usize>,
@@ -199,6 +228,7 @@ impl AccessNode {
             numeric: None,
             caret: None,
             target: None,
+            keyboard_shortcut: None,
             actions: Actions {
                 focus: false,
                 click: false,
@@ -322,8 +352,29 @@ pub(crate) fn build(frame: &Frame<'_>) -> AccessTree {
     }
     // Buttons drawn for choices, OK and Back, after the body.
     top.extend(builder.buttons());
+    // The open row menu, over the rest, which it makes inert (CM-17).
+    let menu = frame.plan.menu.as_ref().map(|menu| {
+        for node in builder.nodes.iter_mut() {
+            node.actions = Actions {
+                focus: false,
+                click: false,
+                toggle: false,
+            };
+        }
+        builder.menu(menu)
+    });
+    top.extend(menu.map(|(node, _)| node));
+    if let Some(notice) = &frame.plan.notice {
+        let mut node = AccessNode::new("menu.closed".into(), Role::Status, notice.text.clone());
+        node.bounds = Some(rect(notice.rect));
+        top.push(builder.nodes.len());
+        builder.nodes.push(node);
+    }
     builder.nodes[0].children = top;
-    let focus = builder.focus_index();
+    let focus = match menu {
+        Some((_, focus)) => focus,
+        None => builder.focus_index(),
+    };
     if let Some(node) = builder.nodes.get_mut(focus) {
         if focus != 0 {
             node.focused = true;
@@ -334,6 +385,16 @@ pub(crate) fn build(frame: &Frame<'_>) -> AccessTree {
         revision: document.revision(),
         nodes: builder.nodes,
         focus,
+    }
+}
+
+/// A rectangle laid out on the canvas.
+fn rect((x, y, width, height): (i32, i32, i32, i32)) -> AccessRect {
+    AccessRect {
+        x,
+        y,
+        width,
+        height,
     }
 }
 
@@ -915,6 +976,38 @@ impl TreeBuilder<'_, '_> {
             self.nodes[list].children = vec![tile];
         }
         list
+    }
+
+    /// The nodes of an open row menu: the menu's index, and the index of
+    /// the focused node, its focused entry, else the menu.
+    fn menu(&mut self, menu: &MenuPlan) -> (usize, usize) {
+        let mut node = AccessNode::new("menu".into(), Role::Menu, menu.title.clone());
+        node.bounds = Some(rect(menu.rect));
+        let index = self.nodes.len();
+        self.nodes.push(node);
+        let count = menu.items.len();
+        let mut focus = index;
+        let mut children = Vec::with_capacity(count);
+        for (n, item) in menu.items.iter().enumerate() {
+            let mut node = AccessNode::new(item.key.clone(), Role::MenuItem, item.name.clone());
+            match item.rect {
+                Some(drawn) => node.bounds = Some(rect(drawn)),
+                None => node.offscreen = true,
+            }
+            node.disabled = !item.enabled;
+            node.position = Some((n + 1, count));
+            node.keyboard_shortcut = item.hint.clone();
+            node.target = Some(Target::MenuItem(n));
+            node.actions.focus = item.enabled;
+            node.actions.click = item.enabled;
+            if menu.focused == Some(n) {
+                focus = self.nodes.len();
+            }
+            children.push(self.nodes.len());
+            self.nodes.push(node);
+        }
+        self.nodes[index].children = children;
+        (index, focus)
     }
 
     /// The node of the controller's focus.

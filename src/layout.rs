@@ -258,7 +258,7 @@ impl Op {
     /// twice that line's x. A text keeps its own order and a mark its
     /// shape, but a triangle pointing right then points left. The logo and
     /// a slot are placed where they are laid out.
-    fn mirror(&mut self, axis: i32) {
+    pub(crate) fn mirror(&mut self, axis: i32) {
         match self {
             Op::Rect { x, w, .. } | Op::RoundRect { x, w, .. } | Op::Strokes { x, w, .. } => {
                 *x = axis - *x - *w;
@@ -405,6 +405,13 @@ pub(crate) struct Plan {
     pub entry_scrolls: Vec<EntryScroll>,
     /// Where a press puts the caret in each enabled entry's box.
     pub entry_hits: Vec<EntryHit>,
+    /// The open row menu, drawn over the frame (MUI-068 CM-18): its
+    /// operations are the last of `fixed`. While it is open, it is the
+    /// frame's only pointer target.
+    pub menu: Option<crate::menu::MenuPlan>,
+    /// Why a row menu closed by itself, said once (CM-13): its operations
+    /// are the last of `fixed`.
+    pub notice: Option<crate::menu::Notice>,
     /// Every masked field's box, in canvas coordinates when fixed or
     /// content coordinates otherwise: (fixed, x, y, w, h).
     #[cfg(test)]
@@ -1788,6 +1795,8 @@ pub(crate) fn plan<'f>(
         fallbacks: builder.fallbacks,
         entry_scrolls: builder.entry_scrolls,
         entry_hits: builder.entry_hits,
+        menu: None,
+        notice: None,
         #[cfg(test)]
         secrets: builder.secrets,
         #[cfg(test)]
