@@ -77,7 +77,7 @@ impl SideBySide {
     }
 
     /// The width from which regions may stand side by side.
-    fn from_width(self) -> u32 {
+    fn beside_from(self) -> u32 {
         match self {
             Self::Kms => 0,
             Self::Expanded => u32::from(EXPANDED_PIXELS),
@@ -330,7 +330,7 @@ pub(crate) fn arrange(
         .into_iter()
         .filter_map(at)
         .collect();
-    let beside = if width >= rule.from_width() {
+    let beside = if width >= rule.beside_from() {
         side_by_side(regions, rule, width, (&sides, main), &kept, splits)
     } else {
         None

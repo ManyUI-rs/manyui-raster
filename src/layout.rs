@@ -1956,8 +1956,12 @@ fn lay_out_plan(
         .and_then(|frame| frame.marked)
         .and_then(|index| regions.get(index));
     builder.marked = marked.map(|region| region.id.to_owned());
-    let footer_rect = (!document.regions().is_empty() && footer_h > 0)
-        .then_some((0, height - footer_h, width, footer_h));
+    let footer_rect = (!document.regions().is_empty() && footer_h > 0).then_some((
+        0,
+        height - footer_h,
+        width,
+        footer_h,
+    ));
     let laid = match (row, focus.regions) {
         (Some(row), Some(frame)) => {
             let room = (area, (width, height));

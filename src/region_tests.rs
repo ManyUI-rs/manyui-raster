@@ -381,10 +381,7 @@ fn up_and_down_stay_among_the_choices_of_one_region() {
             group("body", "Content", vec![choice("b1"), choice("b2")]),
         ],
     );
-    let roles = [
-        ("side", RegionRole::Navigation),
-        ("body", RegionRole::Main),
-    ];
+    let roles = [("side", RegionRole::Navigation), ("body", RegionRole::Main)];
     let document = Document::new("sections".into(), "Sections".into(), root)
         .unwrap()
         .with_regions(&roles)
@@ -414,10 +411,7 @@ fn a_cursor_in_a_collapsed_region_is_never_acted_on() {
             group("body", "Content", vec![choice("b1")]),
         ],
     );
-    let roles = [
-        ("side", RegionRole::Navigation),
-        ("body", RegionRole::Main),
-    ];
+    let roles = [("side", RegionRole::Navigation), ("body", RegionRole::Main)];
     let document = Document::new("cursor".into(), "Cursor".into(), root)
         .unwrap()
         .with_regions(&roles)

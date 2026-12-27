@@ -515,12 +515,7 @@ impl RasterController {
     /// move on; Tab and Shift+Tab go to the next, or previous, focus zone in
     /// another region; the scroll keys scroll it; a press focuses what it
     /// is on; every other key acts on nothing.
-    fn viewing_key(
-        &mut self,
-        document: &Document,
-        shown: usize,
-        key: &RasterKey,
-    ) -> RasterOutcome {
+    fn viewing_key(&mut self, document: &Document, shown: usize, key: &RasterKey) -> RasterOutcome {
         match key {
             RasterKey::NextRegion | RasterKey::PreviousRegion => {
                 self.next_region(document, matches!(key, RasterKey::NextRegion));
