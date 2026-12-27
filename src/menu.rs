@@ -479,8 +479,7 @@ fn prepared(
     text: &str,
     literal: bool,
 ) -> Result<String, DrawError> {
-    field(engine, document.base_direction(), text, (literal, false))
-        .map(Cow::into_owned)
+    field(engine, document.base_direction(), text, (literal, false)).map(Cow::into_owned)
 }
 
 /// Lay `menu` out over the frame, on the canvas (MUI-068 CM-18): the

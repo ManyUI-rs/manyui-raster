@@ -910,7 +910,11 @@ impl GraphicalRenderer {
         };
         let mut entries = Vec::new();
         if let Some(rect) = on_canvas((0, 0, width, height)) {
-            entries.push(entry(Target::OutsideMenu, "manyui.outside-menu".into(), rect));
+            entries.push(entry(
+                Target::OutsideMenu,
+                "manyui.outside-menu".into(),
+                rect,
+            ));
         }
         if let Some(rect) = on_canvas(menu.rect) {
             entries.push(entry(Target::Menu, "manyui.menu".into(), rect));
