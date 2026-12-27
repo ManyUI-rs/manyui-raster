@@ -236,7 +236,7 @@ pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
 pub use manyui_core::shortcut_hint;
 pub use manyui_gate::{FocusCause, FrameToken, GateError};
-pub use menu::{standard_key, KeyPlatform};
+pub use menu::{receivable, standard_key, KeyPlatform};
 #[cfg(feature = "private")]
 pub use private::{PrivateFrame, PrivatePixels};
 pub use style::{
@@ -518,8 +518,10 @@ impl GraphicalRenderer {
     /// The platform whose keys of the standard commands the row menu shows
     /// as hints, and gives assistive technology as keyboard shortcuts
     /// (MUI-068 SC-05, SC-07): [`KeyPlatform::Kms`] by default, where
-    /// Ctrl+C stays Interrupt; [`KeyPlatform::Desktop`] adds Ctrl+C for
-    /// Copy. A host's own shortcut always comes first.
+    /// Ctrl+C stays Interrupt; [`KeyPlatform::Desktop`] and
+    /// [`KeyPlatform::MacOs`] add Ctrl+C (Cmd+C) for Copy. A host's own
+    /// shortcut always comes first, and a key the platform does not receive
+    /// ([`receivable`]) has no hint.
     pub fn set_key_platform(&mut self, platform: KeyPlatform) {
         self.keys = platform;
     }

@@ -61,9 +61,15 @@ pub enum KeyPlatform {
     /// default: no hint is shown for a key that may not arrive.
     #[default]
     Kms,
-    /// The desktop (`manyui-desktop`): Ctrl+C for Copy too, on a screen
-    /// that declares it (SC-06), with the others of [`Self::Kms`].
+    /// The desktop on Linux and Windows (`manyui-desktop`): Ctrl+C for Copy
+    /// too, on a screen that declares it (SC-06), with the others of
+    /// [`Self::Kms`].
     Desktop,
+    /// The desktop on macOS: Cmd+C, Cmd+X, Cmd+V, Cmd+A and Cmd+Z, Primary
+    /// being Cmd, as [`Self::Desktop`]. Cmd+H and Cmd+M stay the system's
+    /// (hide, minimise), and Option with a letter or a digit types text
+    /// (MK-11, MK-12): neither is received ([`receivable`]).
+    MacOs,
 }
 
 /// The key `platform` itself gives the standard command `command`
@@ -74,7 +80,7 @@ pub enum KeyPlatform {
 /// [`ShortcutKey`]'s vocabulary: `None`, as for Copy on KMS.
 pub fn standard_key(platform: KeyPlatform, command: StandardCommand) -> Option<Shortcut> {
     let letter = match (command, platform) {
-        (StandardCommand::Copy, KeyPlatform::Desktop) => 'c',
+        (StandardCommand::Copy, KeyPlatform::Desktop | KeyPlatform::MacOs) => 'c',
         (StandardCommand::Cut, _) => 'x',
         (StandardCommand::Paste, _) => 'v',
         (StandardCommand::SelectAll, _) => 'a',
@@ -82,6 +88,52 @@ pub fn standard_key(platform: KeyPlatform, command: StandardCommand) -> Option<S
         _ => return None,
     };
     Some(Shortcut::new(ShortcutKey::Letter(letter)).with_primary())
+}
+
+/// Whether a host on `platform` receives `shortcut` (MUI-068 MK-12,
+/// IA-16): a key of the vocabulary it decodes, and not one its platform
+/// keeps or one that types text. One it does not receive is never routed
+/// and its hint is never drawn, nor given to assistive technology; its command stays reachable from the row menu.
+///
+/// - Every platform decodes F1 to F12, Delete, Insert, the ASCII letters
+///   and the digits, with any of Primary, Shift and Alt (MK-16); a key
+///   this crate does not know yet is not received (MK-07a, MK-07b).
+/// - [`KeyPlatform::Kms`]: Primary with C, with or without Shift, is
+///   Interrupt, checked before any shortcut whatever the screen declares
+///   (SC-07). The core already refuses to bind it (IA-11), and Primary
+///   with Alt, which switches consoles with a function key (MK-10).
+/// - [`KeyPlatform::Desktop`]: every key of the vocabulary; the keys the
+///   compositor keeps (Alt+Tab, Alt+F4, Super) are no shortcuts.
+/// - [`KeyPlatform::MacOs`]: Cmd+H and Cmd+M stay the system's, and Option
+///   with a letter or a digit types text (MK-11).
+///
+/// What the document allows is the core's (`manyui_core::route_shortcut`,
+/// `manyui_core::bare_shortcut_refused`); this is the platform's part only.
+pub fn receivable(platform: KeyPlatform, shortcut: &Shortcut) -> bool {
+    let decoded = match shortcut.key {
+        ShortcutKey::Letter(letter) => letter.is_ascii_lowercase(),
+        ShortcutKey::Digit(digit) => digit <= 9,
+        ShortcutKey::F(number) => (1..=12).contains(&number),
+        ShortcutKey::Delete | ShortcutKey::Insert => true,
+        _ => false,
+    };
+    let kept = match platform {
+        KeyPlatform::Kms => {
+            shortcut.primary && !shortcut.alt && matches!(shortcut.key, ShortcutKey::Letter('c'))
+        }
+        KeyPlatform::MacOs => {
+            let text = shortcut.alt
+                && !shortcut.primary
+                && matches!(shortcut.key, ShortcutKey::Letter(_) | ShortcutKey::Digit(_));
+            let system = shortcut.primary
+                && !shortcut.alt
+                && !shortcut.shift
+                && matches!(shortcut.key, ShortcutKey::Letter('h' | 'm'));
+            text || system
+        }
+        _ => false,
+    };
+    decoded && !kept
 }
 
 /// An open row menu.
@@ -162,8 +214,8 @@ impl Menu {
 }
 
 /// The hint of `entry` (MK-19): its host's key, else the platform's key of
-/// its standard command, the first that acts on this screen
-/// (`manyui_core::MenuEntry::hint`).
+/// its standard command, the first that acts on this screen and that the
+/// platform receives (`manyui_core::MenuEntry::hint`, [`receivable`]).
 fn entry_hint(
     document: &Document,
     platform: KeyPlatform,
@@ -171,11 +223,11 @@ fn entry_hint(
     entry: &MenuEntry,
 ) -> Option<String> {
     let standard = |command| standard_key(platform, command);
-    // Every key of the vocabulary reaches this renderer: the core already
-    // hides a letter alone on a screen holding literal or untrusted text
-    // (`manyui_core::bare_shortcut_refused`). The desktop's filter for the
-    // keys macOS keeps, Cmd+H and Cmd+M (MK-12), comes in stage 5.
-    entry.hint(document, labels, standard, |_| true)
+    // The core hides a letter alone on a screen holding literal or
+    // untrusted text (`manyui_core::bare_shortcut_refused`); the platform
+    // hides what it does not receive, such as Cmd+H and Cmd+M on macOS, as
+    // the controller never routes it (MK-12).
+    entry.hint(document, labels, standard, |key| receivable(platform, key))
 }
 
 /// The target of a menu in words (CM-04), as the document holds it
