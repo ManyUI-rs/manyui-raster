@@ -19,12 +19,12 @@ include = ["src/**", "tests/**", "fonts/**", "Cargo.toml", "README.md", "LICENSE
 
 [dependencies]
 # ManyUI-rs (MIT), pinned by revision.
-manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "641a01adc30528d98e82f9ceb369edc07b3cacda" }
-manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "641a01adc30528d98e82f9ceb369edc07b3cacda" }
+manyui-core = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "a322b82234a6dea2e0dc9ce70b774c71fc81ae64" }
+manyui-gate = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "a322b82234a6dea2e0dc9ce70b774c71fc81ae64" }
 # Each text field prepared as the text renderers prepare it (MUI-057):
 # controls escaped, the field wrapped in a bidirectional isolate. Only its
 # `bidi` module is used; no terminal crate comes with it.
-manyui-cli = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "641a01adc30528d98e82f9ceb369edc07b3cacda" }
+manyui-cli = { git = "https://github.com/ManyUI-rs/manyui-rs.git", rev = "a322b82234a6dea2e0dc9ce70b774c71fc81ae64" }
 # Apache-2.0 OR MIT: hinting through skrifa and glyph rasterisation of
 # the glyph IDs and positions harfrust gives.
 swash = "=0.2.10"
