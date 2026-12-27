@@ -8,8 +8,9 @@
 
 use super::*;
 use manyui_core::{
-    Align, Choice, Column, CommandIntent, CommandName, CommandTarget, ItemAction, ItemCommand,
-    Shortcut, ShortcutKey, StandardCommand, StandardDecl, TableRow,
+    has_menus, menu_entries, Align, Choice, Column, CommandIntent, CommandName, CommandTarget,
+    ItemAction, ItemCommand, MenuSection, Shortcut, ShortcutKey, StandardCommand, StandardDecl,
+    TableRow,
 };
 use manyui_gate::{Controller, KeyKind};
 
@@ -232,7 +233,7 @@ fn triangles(plan: &layout::Plan, rect: (i32, i32, i32, i32)) -> Vec<(Direction,
 fn the_entries_are_the_standard_then_the_hosts_then_the_destructive() {
     let document = files();
     let names = |item: &str| -> Vec<CommandName> {
-        menu::entries(&document, "files", item)
+        menu_entries(&document, "files", item)
             .into_iter()
             .map(|entry| entry.command)
             .collect()
@@ -248,13 +249,13 @@ fn the_entries_are_the_standard_then_the_hosts_then_the_destructive() {
     assert_eq!(names("a"), on_a);
     assert_eq!(names("b"), [COPY, PASTE, host("rename")]);
     assert_eq!(names(".."), [COPY, PASTE]);
-    let entries = menu::entries(&document, "files", "a");
+    let entries = menu_entries(&document, "files", "a");
     assert!(!entries[4].enabled);
-    assert_eq!(entries[5].section, menu::Section::Destructive);
+    assert_eq!(entries[5].section, MenuSection::Destructive);
     assert_eq!(entries[0].target, CommandTarget::Item("a".into()));
     assert_eq!(entries[1].target, CommandTarget::Widget);
-    assert!(menu::has_menus(&document));
-    assert!(!menu::has_menus(&plain(&["a"])));
+    assert!(has_menus(&document));
+    assert!(!has_menus(&plain(&["a"])));
 }
 
 /// MUI-068 CM-05, CM-06, CM-20: the menu key opens the menu of a row a
@@ -313,9 +314,8 @@ fn a_screen_with_a_secret_entry_has_no_menu() {
         children: vec![table(&["a"]), secret],
     };
     let document = Document::new("files".into(), "Files".into(), root).unwrap();
-    assert!(!menu::keys_allowed(&document));
-    assert!(!menu::has_menus(&document));
-    assert!(menu::entries(&document, "files", "a").is_empty());
+    assert!(!has_menus(&document));
+    assert!(menu_entries(&document, "files", "a").is_empty());
     let mut r = renderer();
     let mut c = RasterController::new(&document);
     drawn(&mut r, &mut c, &document);
@@ -524,6 +524,46 @@ fn the_pointer_reaches_only_the_menu_while_it_is_open() {
     assert!(r.targets().iter().any(|(target, _)| target == row(1)));
 }
 
+/// MUI-068 CM-10: a fast click on an entry, its press and release both
+/// before the frame that shows the entry focused, only focuses it, and the
+/// menu stays open on it; a second click, after that frame, chooses it.
+#[test]
+fn a_fast_click_focuses_an_entry_and_a_second_click_chooses_it() {
+    let mut r = renderer();
+    let mut gate = shown(&mut r, files());
+    gate.handle(RasterKey::Menu).unwrap();
+    present(&mut r, &mut gate);
+    let mut clicks = Clicks::new();
+    let rename = Some(Target::MenuItem(2));
+    let down = clicks.press(rename, 0).unwrap();
+    assert_eq!(gate.handle(down), Ok(RasterOutcome::Continue));
+    let up = clicks.release(rename, 40).unwrap();
+    assert_eq!(gate.handle(up), Ok(RasterOutcome::Continue));
+    present(&mut r, &mut gate);
+    let tree = r.accessibility();
+    assert!(tree.get("menu").is_some());
+    assert_eq!(tree.focus().unwrap().key, "menuitem:files/rename");
+    // The second click, after that frame.
+    let down = clicks.press(rename, 400).unwrap();
+    assert_eq!(gate.handle(down), Ok(RasterOutcome::Continue));
+    present(&mut r, &mut gate);
+    let up = clicks.release(rename, 440).unwrap();
+    assert_eq!(gate.handle(up), Ok(on("a", host("rename"), None)));
+
+    // The controller alone: the release once a frame has shown the entry
+    // focused chooses it.
+    let document = files();
+    let mut c = opened(&mut r, &document);
+    key(&mut c, &document, RasterKey::Point(Target::MenuItem(2)));
+    let early = key(&mut c, &document, RasterKey::Press(Target::MenuItem(2)));
+    assert_eq!(early, RasterOutcome::Continue);
+    assert_eq!(c.menu_target(), Some(("files", "a")));
+    drawn(&mut r, &mut c, &document);
+    key(&mut c, &document, RasterKey::Point(Target::MenuItem(2)));
+    let chosen = key(&mut c, &document, RasterKey::Press(Target::MenuItem(2)));
+    assert_eq!(chosen, on("a", host("rename"), None));
+}
+
 /// MUI-068 CM-03, CM-04: a secondary click on a row focuses it and opens
 /// its menu, named by that row; one outside closes it.
 #[test]
@@ -680,7 +720,7 @@ fn the_menu_stands_below_the_row_else_above_it_else_paged() {
 fn a_canvas_too_small_for_one_entry_refuses_the_menu() {
     let mut r = renderer();
     let document = files();
-    let entries = menu::entries(&document, "files", "a");
+    let entries = menu_entries(&document, "files", "a");
     let sizes: [(u32, u32); 4] = [(0, 0), (1, 1), (40, 40), (1024, 60)];
     for canvas in sizes {
         let mut open = menu::Menu::new("files".into(), "a".into(), entries.clone());
@@ -784,35 +824,14 @@ fn the_accessibility_tree_holds_the_menu_and_its_items() {
     assert!(tree.get("item:files/a").unwrap().actions.click);
 }
 
-/// MUI-068 MK-19, SC-05, SC-07, IA-13: hints written with the labels' key
-/// names; the platform's keys of the standard commands, without Ctrl+C on
-/// KMS; no hint for a letter alone on a screen holding literal text.
+/// MUI-068 MK-19, SC-05, SC-07, IA-13: the platform's keys of the
+/// standard commands, without Ctrl+C on KMS, in the hints and the
+/// accessibility tree; no hint for a letter alone on a screen holding
+/// literal text. How a hint is written is the core's
+/// (`manyui_core::shortcut_hint`), tested there.
 #[test]
 fn hints_name_the_keys_that_arrive() {
-    let english = Labels::english();
     let letter = |letter| Shortcut::new(ShortcutKey::Letter(letter));
-    for (shortcut, hint) in [
-        (letter('r').with_primary(), "Ctrl+R"),
-        (F2.with_shift(), "Shift+F2"),
-        (DELETE, "Del"),
-        (INSERT.with_primary(), "Ctrl+Ins"),
-        (letter('r'), "r"),
-        (letter('n').with_primary().with_shift(), "Ctrl+Shift+N"),
-        (letter('x').with_alt(), "Alt+X"),
-    ] {
-        assert_eq!(shortcut_hint(&shortcut, &english).as_deref(), Some(hint));
-    }
-    let french = Labels {
-        key_shift: "Maj",
-        key_delete: "Suppr",
-        ..Labels::english()
-    };
-    let hint = shortcut_hint(&F2.with_shift(), &french);
-    assert_eq!(hint.as_deref(), Some("Maj+F2"));
-    assert_eq!(shortcut_hint(&DELETE, &french).as_deref(), Some("Suppr"));
-    let f13 = Shortcut::new(ShortcutKey::F(13));
-    assert_eq!(shortcut_hint(&f13, &english), None);
-
     let ctrl = |c| Some(letter(c).with_primary());
     assert_eq!(standard_key(KeyPlatform::Kms, StandardCommand::Copy), None);
     let copy = standard_key(KeyPlatform::Desktop, StandardCommand::Copy);

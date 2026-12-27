@@ -234,8 +234,9 @@ pub use font::{
 };
 pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
+pub use manyui_core::shortcut_hint;
 pub use manyui_gate::{FocusCause, FrameToken, GateError};
-pub use menu::{shortcut_hint, standard_key, KeyPlatform};
+pub use menu::{standard_key, KeyPlatform};
 #[cfg(feature = "private")]
 pub use private::{PrivateFrame, PrivatePixels};
 pub use style::{

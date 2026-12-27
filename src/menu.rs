@@ -6,12 +6,16 @@
 //!
 //! A menu is renderer state, never part of the document or of an intent
 //! until an entry is chosen (MUI-061 IA-23); the controller keeps it
-//! ([`crate::RasterController`]). Its entries are the commands the
-//! document declares for the row, and nothing else (CM-01): the widget's
-//! Copy, Cut and Paste first (SC-11), then the host's commands that apply
-//! to the row (IA-02) in the host's order, then its destructive ones after
-//! a separator (IA-24). They are the same entries, in the same order, as
-//! the text console's menu.
+//! ([`crate::RasterController`]). Its model is the core's
+//! (`manyui_core::menu_entries`, `menu_title`, `menu_separator_before`,
+//! `MenuEntry::text` and `MenuEntry::hint`), shared with the text
+//! console, so that the two menus cannot drift: the commands the document
+//! declares for the row, and nothing else (CM-01), the widget's Copy, Cut
+//! and Paste first (SC-11), then the host's commands that apply to the row
+//! (IA-02) in the host's order, then its destructive ones after a
+//! separator (IA-24). What is this renderer's: the keys its platform gives
+//! the standard commands ([`KeyPlatform`], [`standard_key`]), the box, its
+//! focus, its paging and its pointer.
 //!
 //! The box is drawn over the frame with a border and no shadow or effect,
 //! within the canvas: below the focused row when it fits, else above it,
@@ -34,7 +38,8 @@
 use std::borrow::Cow;
 
 use manyui_core::{
-    CommandName, CommandTarget, Document, Labels, Shortcut, ShortcutKey, StandardCommand, Widget,
+    menu_separator_before, menu_title, CommandName, Document, Labels, MenuEntry, Shortcut,
+    ShortcutKey, StandardCommand, Widget,
 };
 
 use crate::font::Weight;
@@ -79,157 +84,13 @@ pub fn standard_key(platform: KeyPlatform, command: StandardCommand) -> Option<S
     Some(Shortcut::new(ShortcutKey::Letter(letter)).with_primary())
 }
 
-/// A shortcut's hint as this renderer writes it (MUI-061 IA-17, MUI-068
-/// MK-19), with the key names of `labels` joined by `+`, the modifiers in
-/// the order Ctrl, Alt, Shift: with [`Labels::english`], `Ctrl+R`,
-/// `Shift+F2`, `Del`, `Ctrl+Ins`, and a letter alone as typed, `r`; with
-/// French names, `Maj+F2` and `Suppr`. A host on macOS gives its own key
-/// names in its labels. `None` for a key this renderer cannot name.
-///
-/// The same text is a menu item's [`crate::AccessNode::keyboard_shortcut`].
-pub fn shortcut_hint(shortcut: &Shortcut, labels: &Labels<'_>) -> Option<String> {
-    let modified = shortcut.primary || shortcut.alt || shortcut.shift;
-    let key = match shortcut.key {
-        ShortcutKey::Letter(letter) if letter.is_ascii_alphabetic() => {
-            if modified {
-                letter.to_ascii_uppercase().to_string()
-            } else {
-                letter.to_string()
-            }
-        }
-        ShortcutKey::Digit(digit) if digit <= 9 => digit.to_string(),
-        ShortcutKey::F(number) if (1..=12).contains(&number) => {
-            format!("{}{number}", labels.key_function)
-        }
-        ShortcutKey::Delete => labels.key_delete.to_owned(),
-        ShortcutKey::Insert => labels.key_insert.to_owned(),
-        _ => return None,
-    };
-    let mut hint = String::new();
-    for (on, name) in [
-        (shortcut.primary, labels.key_ctrl),
-        (shortcut.alt, labels.key_alt),
-        (shortcut.shift, labels.key_shift),
-    ] {
-        if on {
-            hint.push_str(name);
-            hint.push('+');
-        }
-    }
-    hint.push_str(&key);
-    Some(hint)
-}
-
-/// Whether any command or menu may act on `document` (MUI-068 MK-06):
-/// never on a screen holding a secret entry, nor on a private view's,
-/// which holds a slot, whatever it declares. The core already refuses
-/// commands on both (MK-04, MK-05a); this is defence in depth.
-pub(crate) fn keys_allowed(document: &Document) -> bool {
-    !document.has_secret_entry() && !crate::has_slot(document)
-}
-
-/// Whether a widget of `document` has a row menu (MUI-068 CM-01, CM-06,
-/// CM-20): it declares item commands, or Copy, Cut or Paste, on a screen
-/// where commands act. Only then do the menu key and a secondary click
-/// do anything.
-pub(crate) fn has_menus(document: &Document) -> bool {
-    let commands = document
-        .item_command_marks()
-        .iter()
-        .any(|(_, commands)| !commands.is_empty());
-    let standard = document
-        .standard_command_marks()
-        .iter()
-        .flat_map(|(_, declarations)| declarations)
-        .any(|declared| in_menu(declared.command));
-    keys_allowed(document) && (commands || standard)
-}
-
-/// Whether the row menu lists the standard command `command`: Copy, Cut
-/// and Paste (MUI-068 SC-11).
-fn in_menu(command: StandardCommand) -> bool {
-    matches!(
-        command,
-        StandardCommand::Copy | StandardCommand::Cut | StandardCommand::Paste
-    )
-}
-
-/// Where an entry stands in the menu: Copy, Cut and Paste first (SC-11),
-/// then the host's commands, then its destructive ones (IA-24).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Section {
-    Standard,
-    Host,
-    Destructive,
-}
-
-/// One entry of a row menu: what choosing it gives, and what it shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Entry {
-    pub command: CommandName,
-    pub target: CommandTarget,
-    /// The host's label; empty for a standard command, which is labelled
-    /// from [`Labels::standard`] when drawn.
-    pub label: String,
-    /// A disabled entry is drawn and never chosen (CM-07).
-    pub enabled: bool,
-    pub section: Section,
-    /// The host's key for it; a standard command also has the platform's
-    /// ([`standard_key`]).
-    pub shortcut: Option<Shortcut>,
-}
-
-/// The entries of the menu of the row or tile `item` of `widget`: none on
-/// a screen where no command acts (MK-05a, MK-06), and none for a row
-/// without an applicable command, which opens no menu (CM-06).
-pub(crate) fn entries(document: &Document, widget: &str, item: &str) -> Vec<Entry> {
-    if !keys_allowed(document) {
-        return Vec::new();
-    }
-    let mut entries = Vec::new();
-    for declared in document.standard_commands(widget) {
-        // Select all, Undo, Back and Forward are not row entries (SC-11).
-        let target = match declared.command {
-            StandardCommand::Copy | StandardCommand::Cut => CommandTarget::Item(item.to_owned()),
-            StandardCommand::Paste => CommandTarget::Widget,
-            _ => continue,
-        };
-        entries.push(Entry {
-            command: CommandName::Standard(declared.command),
-            target,
-            label: String::new(),
-            enabled: declared.enabled,
-            section: Section::Standard,
-            shortcut: declared.shortcut,
-        });
-    }
-    for command in document.applicable_commands(widget, item) {
-        let section = if command.destructive {
-            Section::Destructive
-        } else {
-            Section::Host
-        };
-        entries.push(Entry {
-            command: CommandName::Host(command.id.clone()),
-            target: CommandTarget::Item(item.to_owned()),
-            label: command.label.clone(),
-            enabled: command.enabled,
-            section,
-            shortcut: command.shortcut,
-        });
-    }
-    // A stable sort: each section keeps the host's order.
-    entries.sort_by_key(|entry| entry.section);
-    entries
-}
-
 /// An open row menu.
 #[derive(Clone, Debug)]
 pub(crate) struct Menu {
     /// Its target, the row or tile it was opened on (CM-04).
     pub widget: String,
     pub item: String,
-    pub entries: Vec<Entry>,
+    pub entries: Vec<MenuEntry>,
     /// The focused entry, always an enabled one; `None` when none is.
     pub focused: Option<usize>,
     /// The focused entry of the last frame laid out showing the menu, on
@@ -242,7 +103,7 @@ pub(crate) struct Menu {
 
 impl Menu {
     /// A menu on `item` of `widget`, its first enabled entry focused.
-    pub(crate) fn new(widget: String, item: String, entries: Vec<Entry>) -> Self {
+    pub(crate) fn new(widget: String, item: String, entries: Vec<MenuEntry>) -> Self {
         let focused = entries.iter().position(|entry| entry.enabled);
         Self {
             widget,
@@ -273,7 +134,7 @@ impl Menu {
 
     /// Home or End: the first or last enabled entry (CM-09).
     pub(crate) fn edge(&mut self, last: bool) {
-        let enabled = |entry: &Entry| entry.enabled;
+        let enabled = |entry: &MenuEntry| entry.enabled;
         self.focused = if last {
             self.entries.iter().rposition(enabled)
         } else {
@@ -291,7 +152,7 @@ impl Menu {
 
     /// The entry Enter chooses: the focused one, enabled, once a frame of
     /// the revision followed has shown it focused (CM-07, CM-10, CM-13a).
-    pub(crate) fn chosen(&self) -> Option<&Entry> {
+    pub(crate) fn chosen(&self) -> Option<&MenuEntry> {
         let index = self.focused?;
         if self.drawn != Some(index) {
             return None;
@@ -333,50 +194,20 @@ fn entry_hint(
     document: &Document,
     platform: KeyPlatform,
     labels: &Labels<'_>,
-    entry: &Entry,
+    entry: &MenuEntry,
 ) -> Option<String> {
-    let standard = match &entry.command {
-        CommandName::Standard(command) => standard_key(platform, *command),
-        _ => None,
-    };
-    entry
-        .shortcut
-        .into_iter()
-        .chain(standard)
-        .filter(|shortcut| !bare_refused(document, shortcut))
-        .find_map(|shortcut| shortcut_hint(&shortcut, labels))
+    let standard = |command| standard_key(platform, command);
+    let acts = |shortcut: &Shortcut| !bare_refused(document, shortcut);
+    entry.hint(labels, standard, acts)
 }
 
-/// The target of a menu in words (CM-04), as the document holds it, and
-/// whether it is drawn literal: the row's first cell, literal when its
-/// column is marked literal or untrusted (UT-13, MUI-043), or the tile's
-/// label, literal when the widget is marked so; a tile without a label is
-/// named by its ID, literal.
+/// The target of a menu in words (CM-04), as the document holds it
+/// (`manyui_core::menu_title`), and whether it is drawn literal: when it
+/// is marked literal (UT-13) or untrusted (MUI-043).
 fn target_text(document: &Document, widget: &str, item: &str) -> (String, bool) {
-    let first = |cells: &[String]| cells.first().cloned().unwrap_or_default();
-    let column = document.is_untrusted_column(widget, 0) || document.is_literal_column(widget, 0);
-    document
-        .entries()
-        .into_iter()
-        .find_map(|entry| match entry.widget {
-            Widget::Tree { id, rows, .. } if id == widget => {
-                let row = rows.iter().find(|row| row.id == item)?;
-                Some((first(&row.cells), column))
-            }
-            Widget::Table { id, rows, .. } if id == widget => {
-                let row = rows.iter().find(|row| row.id == item)?;
-                Some((first(&row.cells), column))
-            }
-            Widget::Tiles { id, tiles, .. } if id == widget => {
-                let tile = tiles.iter().find(|tile| tile.id == item)?;
-                Some(match &tile.label {
-                    Some(label) => (label.clone(), document.is_literal(widget)),
-                    None => (tile.id.clone(), true),
-                })
-            }
-            _ => None,
-        })
-        .unwrap_or_default()
+    let title = menu_title(document, widget, item).unwrap_or_default();
+    let literal = title.literal || title.untrusted;
+    (title.text, literal)
 }
 
 /// The key of a menu item's accessibility node: stable across frames for
@@ -527,10 +358,7 @@ pub(crate) fn lay_out(
     let mut items = Vec::with_capacity(count);
     let mut texts = Vec::with_capacity(count);
     for entry in &menu.entries {
-        let name = match &entry.command {
-            CommandName::Standard(command) => labels.standard(*command).unwrap_or_default(),
-            _ => entry.label.as_str(),
-        };
+        let name = entry.text(labels);
         let mut label = prepared(engine, document, name, false)?;
         if !entry.enabled {
             label = format!("{label} [{unavailable}]");
@@ -623,9 +451,12 @@ pub(crate) fn lay_out(
     let head = frame + title_lines.len() as i32 * line.height + m.unit + m.border;
     let foot = m.unit + m.border + hint_lines.len() as i32 * m.small_line.height + frame;
     let rule = m.unit;
-    let kinds: Vec<Section> = menu.entries.iter().map(|entry| entry.section).collect();
+    let separators: Vec<bool> = (0..count)
+        .map(|index| menu_separator_before(&menu.entries, index))
+        .collect();
     let enabled: Vec<bool> = menu.entries.iter().map(|entry| entry.enabled).collect();
-    let sections = |index: usize, first: usize| index > first && kinds[index] != kinds[index - 1];
+    // Within a page, never before its first entry.
+    let sections = |index: usize, first: usize| index > first && separators[index];
     let span = |first: usize, last: usize| -> i32 {
         (first..=last)
             .map(|index| laid[index].height + if sections(index, first) { rule } else { 0 })

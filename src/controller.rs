@@ -124,7 +124,10 @@
 //! A printable key, an edit, the scroll, sort and tree keys do nothing:
 //! the rows under the menu are not focusable, scrollable or clickable, and
 //! there is no type-ahead and no access key (CM-09, CM-17). A press on an
-//! entry ([`Target::MenuItem`]) focuses it, and its release chooses it; a
+//! entry ([`Target::MenuItem`]) focuses it, and its release chooses it
+//! once a frame has shown it focused, as Enter (CM-10): a fast click whose
+//! press and release both come before that frame only focuses the entry,
+//! the menu stays open on it, and a second click chooses it. A
 //! disabled entry is never chosen and leaves the menu open (CM-07); a
 //! press outside the box ([`Target::OutsideMenu`]) closes the menu and does
 //! nothing else (CM-11). When the menu closes, the focus is on the row it
@@ -141,14 +144,14 @@
 //! why, once (`Labels::menu_closed`), to assistive technology too.
 
 use manyui_core::{
-    CaretMove, CommandIntent, Document, EntryIntent, ItemAction, ItemIntent, ListFocus, ListKey,
-    Screen, Select, TextEdit, TileFocus, TileKey, Widget,
+    has_menus, menu_entries, CaretMove, CommandIntent, Document, EntryIntent, ItemAction,
+    ItemIntent, ListFocus, ListKey, Screen, Select, TextEdit, TileFocus, TileKey, Widget,
 };
 use manyui_gate::{Controller, FocusCause, FocusRefused, KeyKind, StaleScreen};
 
 use crate::canvas::PixelRect;
 use crate::drawing::DrawingArea;
-use crate::menu::{self, Menu};
+use crate::menu::Menu;
 
 /// What a pointer can hit in a drawn frame. A choice is its index among
 /// the document's choices, in the order of `Document::choice_screen`. A
@@ -180,8 +183,10 @@ pub enum Target {
     /// press there does nothing.
     Menu,
     /// Entry `index` of the open row menu, in the menu's order: a press
-    /// focuses it, and its release chooses it. A disabled entry is a target
-    /// too, so that a press on it leaves the menu open (CM-07).
+    /// focuses it, and its release chooses it once a frame has shown it
+    /// focused; before that frame, a second click chooses it (CM-10). A
+    /// disabled entry is a target too, so that a press on it leaves the
+    /// menu open (CM-07).
     MenuItem(usize),
     /// Everywhere outside the open row menu's box: a press closes the
     /// menu and does nothing else (CM-11).
@@ -785,7 +790,7 @@ impl RasterController {
         };
         let target = (open.widget.as_str(), open.item.as_str());
         let kept = self.focused_item() == Some(target)
-            && menu::entries(document, target.0, target.1) == open.entries;
+            && menu_entries(document, target.0, target.1) == open.entries;
         if !kept {
             self.menu = None;
             self.menu_closed = true;
@@ -1224,7 +1229,7 @@ impl RasterController {
     /// only on a screen with a row menu, on a row a frame drew whole in
     /// view, else scrolled into view first; only when it has an entry.
     fn open_menu(&mut self, document: &Document) -> RasterOutcome {
-        if !menu::has_menus(document) {
+        if !has_menus(document) {
             return RasterOutcome::Continue;
         }
         let Some((widget, item)) = self.focused_item_owned() else {
@@ -1235,7 +1240,7 @@ impl RasterController {
             self.reveal = true;
             return RasterOutcome::Continue;
         }
-        let entries = menu::entries(document, &widget, &item);
+        let entries = menu_entries(document, &widget, &item);
         if !entries.is_empty() {
             self.menu = Some(Menu::new(widget, item, entries));
         }
@@ -1247,14 +1252,14 @@ impl RasterController {
     /// elsewhere. The pointer names the item the frame on screen drew, so
     /// the menu opens at once.
     fn menu_at(&mut self, document: &Document, target: Target) -> RasterOutcome {
-        if !menu::has_menus(document) || !matches!(target, Target::Item { .. }) {
+        if !has_menus(document) || !matches!(target, Target::Item { .. }) {
             return RasterOutcome::Continue;
         }
         let Some(outcome) = self.point(document, target) else {
             return RasterOutcome::Continue;
         };
         if let Some((widget, item)) = self.focused_item_owned() {
-            let entries = menu::entries(document, &widget, &item);
+            let entries = menu_entries(document, &widget, &item);
             if !entries.is_empty() {
                 self.menu = Some(Menu::new(widget, item, entries));
             }
