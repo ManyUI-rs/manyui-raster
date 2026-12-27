@@ -1548,7 +1548,7 @@ impl RasterController {
             Zone::Entry(_) if !button => return RasterOutcome::Continue,
             _ => None,
         };
-        let widget = match focused.filter(|widget| declares(*widget)) {
+        let widget = match focused.filter(|widget| declares(widget)) {
             Some(widget) => Some(widget.to_owned()),
             None if button => {
                 let mut declaring = document

@@ -429,7 +429,11 @@ fn a_shortcut_is_held_while_an_edit_is_in_flight() {
     let mut c = RasterController::new(&first);
     assert_eq!(c.focused_entry(), Some("name"));
     drawn(&mut r, &mut c, &first);
-    let typed = key(&mut c, &first, RasterKey::Edit(TextEdit::Insert("x".into())));
+    let typed = key(
+        &mut c,
+        &first,
+        RasterKey::Edit(TextEdit::Insert("x".into())),
+    );
     assert!(matches!(typed, RasterOutcome::Entry(_)), "{typed:?}");
     assert_eq!(press(&mut c, &first, ctrl('g')), RasterOutcome::Continue);
     let held = RasterKey::Shortcut(ctrl('g'));
@@ -510,7 +514,11 @@ fn in_a_text_entry_only_primary_alt_and_function_keys_act() {
     }
     let own = fresh(&mut c, &doc, RasterKey::Standard(StandardCommand::Back));
     assert_eq!(own, RasterOutcome::Continue);
-    let button = fresh(&mut c, &doc, RasterKey::StandardButton(StandardCommand::Back));
+    let button = fresh(
+        &mut c,
+        &doc,
+        RasterKey::StandardButton(StandardCommand::Back),
+    );
     assert_eq!(button, intent(None, ItemAction::Back));
     // Off the entry, the letter acts (IA-13).
     key(&mut c, &doc, RasterKey::NextZone);
@@ -548,9 +556,21 @@ fn a_secret_entry_gives_nothing() {
         r.set_key_platform(platform);
         let mut c = RasterController::new(&doc);
         drawn(&mut r, &mut c, &doc);
-        for shortcut in [f(2), f(5), DELETE, ctrl('r'), ctrl('v'), ctrl('c'), letter('n')] {
+        for shortcut in [
+            f(2),
+            f(5),
+            DELETE,
+            ctrl('r'),
+            ctrl('v'),
+            ctrl('c'),
+            letter('n'),
+        ] {
             let outcome = press(&mut c, &doc, shortcut);
-            assert_eq!(outcome, RasterOutcome::Continue, "{platform:?} {shortcut:?}");
+            assert_eq!(
+                outcome,
+                RasterOutcome::Continue,
+                "{platform:?} {shortcut:?}"
+            );
         }
         for command in [StandardCommand::Back, StandardCommand::Forward] {
             let own = fresh(&mut c, &doc, RasterKey::Standard(command));
@@ -601,7 +621,10 @@ fn ctrl_c_is_never_copy_on_kms() {
     present(&mut r, &mut gate);
     let ctrl_insert = gate.handle(RasterKey::Shortcut(INSERT.with_primary()));
     assert_eq!(ctrl_insert, Ok(on("a", COPY)));
-    assert_eq!(gate.handle(RasterKey::Interrupt), Ok(RasterOutcome::Interrupt));
+    assert_eq!(
+        gate.handle(RasterKey::Interrupt),
+        Ok(RasterOutcome::Interrupt)
+    );
 
     // With edits in flight: Interrupt is never held, and a Ctrl+C handed
     // as a shortcut is held, then gives nothing.
@@ -616,7 +639,11 @@ fn ctrl_c_is_never_copy_on_kms() {
     let mut c = RasterController::new(&first);
     key(&mut c, &first, RasterKey::NextZone);
     drawn(&mut r, &mut c, &first);
-    let typed = key(&mut c, &first, RasterKey::Edit(TextEdit::Insert("x".into())));
+    let typed = key(
+        &mut c,
+        &first,
+        RasterKey::Edit(TextEdit::Insert("x".into())),
+    );
     assert!(matches!(typed, RasterOutcome::Entry(_)), "{typed:?}");
     assert_eq!(press(&mut c, &first, ctrl('c')), RasterOutcome::Continue);
     assert_eq!(c.held_key(), Some(&RasterKey::Shortcut(ctrl('c'))));
@@ -655,7 +682,10 @@ fn macos_never_routes_or_hints_cmd_h_and_cmd_m() {
     assert!(!receivable(mac, &ctrl('h')));
     assert!(!receivable(mac, &ctrl('m')));
     assert!(!receivable(mac, &letter('r').with_alt()));
-    assert!(!receivable(mac, &Shortcut::new(ShortcutKey::Digit(1)).with_alt()));
+    assert!(!receivable(
+        mac,
+        &Shortcut::new(ShortcutKey::Digit(1)).with_alt()
+    ));
     assert!(receivable(mac, &ctrl('h').with_shift()));
     assert!(receivable(mac, &f(2).with_alt()));
     assert!(receivable(KeyPlatform::Desktop, &letter('r').with_alt()));
