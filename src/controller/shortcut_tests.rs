@@ -1207,3 +1207,47 @@ fn through_the_gate_a_lost_entry_keeps_a_letter_alone_from_acting() {
     let outcome = gate.handle(RasterKey::Shortcut(f(1)));
     assert_eq!(outcome, Ok(select("help")));
 }
+
+/// A form with the text entry `name` and the options `a` and `b`, each
+/// enabled or not.
+fn options(revision: u64, name: bool, a: bool) -> Document {
+    let mut widget = entry("name");
+    if let Widget::TextEntry { enabled, .. } = &mut widget {
+        *enabled = name;
+    }
+    let mut first = choice("a");
+    if let Widget::Choice(choice) = &mut first {
+        choice.enabled = a;
+    }
+    screen(vec![widget, first, choice("b")]).with_revision(revision)
+}
+
+/// KG-08d across a lost entry (Installer's review): a revision that moves
+/// the cursor while the entry is lost is remembered when the entry is
+/// given back, so that Enter there first confirms the cursor, as it does
+/// when the entry was never lost.
+#[test]
+fn a_cursor_moved_while_the_entry_is_lost_stays_moved() {
+    let mut r = renderer();
+    let cases: [&[(bool, bool)]; 3] = [
+        // Never lost: `a` disabled.
+        &[(true, false)],
+        // The entry disabled, then `a`, then the entry enabled again.
+        &[(false, true), (false, false), (true, false)],
+        // The entry and `a` disabled together, then the entry enabled.
+        &[(false, false), (true, false)],
+    ];
+    for steps in cases {
+        let mut gate = shown(&mut r, options(1, true, true));
+        assert_eq!(gate.focused_choice(), Some("a"));
+        for (revision, (name, a)) in (2..).zip(steps.iter().copied()) {
+            gate.replace_document(options(revision, name, a));
+            present(&mut r, &mut gate);
+        }
+        assert_eq!(gate.focused_choice(), Some("b"), "{steps:?}");
+        let first = gate.handle(RasterKey::Activate);
+        assert_eq!(first, Ok(RasterOutcome::Continue), "{steps:?}");
+        present(&mut r, &mut gate);
+        assert_eq!(gate.handle(RasterKey::Activate), Ok(select("b")));
+    }
+}

@@ -1142,6 +1142,11 @@ impl RasterController {
                 .map(|choice| choice.id.as_str());
             if after != before.as_deref() {
                 self.cursor_moved = after.is_some();
+                // While an entry is lost, the state given back with it
+                // (KG-08d): this move stays one the person did not make.
+                if self.kept_entry.is_some() {
+                    self.kept_moved = self.cursor_moved;
+                }
             }
             self.screen = screen;
         }
