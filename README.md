@@ -58,7 +58,13 @@ for rows a window does not hold); Left and Right walk a tree; `SortNext`
 and `SortReverse` sort a table; arrows move the selected tile to its
 neighbour and `ZoomOut` leaves a level. They give `RasterOutcome::Intent`
 with an intent already checked against the document. Activation acts only
-on a focus a presented frame drew whole and in view. Every row, tile and
+on a focus a presented frame drew whole and in view. After EVERY new
+revision of the screen is presented, and before the next key, the host
+sends `RasterKey::ReleaseHeld`, even when no key is held: it gives the key
+held behind edits, or the select of the row a `need` asked for once the
+revision answering it shows that row, which nothing else delivers. The
+wheel's lines ask for rows past a window too, once the window's last (or
+first) row is drawn at the end of the page. Every row, tile and
 tree expander drawn is a pointer target naming its item
 (`Targets::item`): a click selects, a double click activates, and a click
 on an expander toggles its row.

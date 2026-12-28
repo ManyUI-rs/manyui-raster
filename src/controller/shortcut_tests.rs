@@ -942,3 +942,312 @@ fn nothing_is_bound_on_a_secret_or_slot_screen() {
         }
     }
 }
+
+/// A form with the text entry `name`, enabled or not, held or removed,
+/// and the actions `go` on Ctrl+G, `next` on N and `help` on F1.
+fn form(revision: u64, name: Option<bool>) -> Document {
+    let mut children: Vec<Widget> = Vec::new();
+    if let Some(enabled) = name {
+        let Widget::TextEntry {
+            id,
+            label,
+            value,
+            caret,
+            max_length,
+            error,
+            ..
+        } = entry("name")
+        else {
+            unreachable!()
+        };
+        children.push(Widget::TextEntry {
+            id,
+            label,
+            value,
+            caret,
+            max_length,
+            enabled,
+            error,
+        });
+    }
+    children.extend([choice("go"), choice("next"), choice("help")]);
+    let mut doc = screen(children);
+    for (action, shortcut) in [("go", ctrl('g')), ("next", letter('n')), ("help", f(1))] {
+        doc = doc.with_action(action).unwrap();
+        doc = doc.with_shortcut(action, shortcut).unwrap();
+    }
+    doc.with_revision(revision)
+}
+
+/// MUI-027, IA-13, IA-14, as in the text console: a revision that disables
+/// or removes the focused text entry moves the focus to the choices
+/// (KG-08d), but the shortcuts are still routed as in an entry until the
+/// person or the host moves the focus: a letter alone gives nothing, a
+/// function key or Ctrl with a letter still acts. A later revision that
+/// holds the entry enabled again gives it the focus back.
+#[test]
+fn a_lost_entry_keeps_a_letter_alone_from_acting() {
+    let mut r = renderer();
+    for lost in [Some(false), None] {
+        let first = form(1, Some(true));
+        let mut c = RasterController::new(&first);
+        assert_eq!(c.focused_entry(), Some("name"));
+        drawn(&mut r, &mut c, &first);
+        assert_eq!(press(&mut c, &first, letter('n')), RasterOutcome::Continue);
+        let doc = form(2, lost);
+        drawn(&mut r, &mut c, &doc);
+        assert_eq!(c.focused_entry(), None, "{lost:?}");
+        assert_eq!(c.zone, Zone::Choices);
+        assert_eq!(
+            press(&mut c, &doc, letter('n')),
+            RasterOutcome::Continue,
+            "{lost:?}"
+        );
+        assert!(!c.binds(&doc, &letter('n')));
+        assert!(c.binds(&doc, &ctrl('g')));
+        assert_eq!(press(&mut c, &doc, ctrl('g')), select("go"));
+        assert_eq!(press(&mut c, &doc, f(1)), select("help"));
+        // Still kept on a revision that changes nothing else.
+        let again = form(3, lost);
+        drawn(&mut r, &mut c, &again);
+        assert_eq!(press(&mut c, &again, letter('n')), RasterOutcome::Continue);
+        // Given back, enabled again: the person is where they left off.
+        let back = form(4, Some(true));
+        let mut restored = c.clone();
+        drawn(&mut r, &mut restored, &back);
+        assert_eq!(restored.focused_entry(), Some("name"));
+        assert_eq!(
+            press(&mut restored, &back, letter('n')),
+            RasterOutcome::Continue
+        );
+        // The person's own move replaces it: the letter is the action's.
+        let mut moved = c.clone();
+        key(&mut moved, &again, RasterKey::Next);
+        assert_eq!(moved.focused_choice(), Some("next"));
+        assert_eq!(press(&mut moved, &again, letter('n')), select("next"));
+        drawn(&mut r, &mut moved, &back);
+        assert_eq!(moved.focused_entry(), None);
+        // So does the host's focus, given for the person's key or on
+        // another choice.
+        for (choice, cause) in [("go", FocusCause::Person), ("help", FocusCause::Revision)] {
+            let mut hosted = c.clone();
+            hosted
+                .set_focused_choice_by(&again, Some(choice), cause)
+                .unwrap();
+            assert_eq!(press(&mut hosted, &again, letter('n')), select("next"));
+            drawn(&mut r, &mut hosted, &back);
+            assert_eq!(hosted.focused_entry(), None);
+        }
+    }
+}
+
+/// A host that gives its focus with each revision, unchanged and not for
+/// the person's key, ends nothing (Installer's review): the letter stays
+/// the entry's, and the entry gets the focus back once enabled again.
+#[test]
+fn a_host_repeating_its_focus_keeps_a_lost_entry() {
+    let mut r = renderer();
+    let mut gate = shown(&mut r, form(1, Some(true)));
+    for revision in 2..5 {
+        let doc = form(revision, Some(false));
+        gate.replace_document_focused_by(doc, Some("go"), FocusCause::Revision)
+            .unwrap();
+        present(&mut r, &mut gate);
+        let outcome = gate.handle(RasterKey::Shortcut(letter('n')));
+        assert_eq!(outcome, Ok(RasterOutcome::Continue), "{revision}");
+        present(&mut r, &mut gate);
+    }
+    let doc = form(5, Some(true));
+    gate.replace_document_focused_by(doc, Some("go"), FocusCause::Revision)
+        .unwrap();
+    present(&mut r, &mut gate);
+    let typed = gate.handle(RasterKey::Edit(TextEdit::Insert("x".into())));
+    assert!(matches!(typed, Ok(RasterOutcome::Entry(_))), "{typed:?}");
+}
+
+/// A screen with the text entry `name`, enabled or not, held or removed,
+/// and the choices `go` then `next`: actions, `go` on M, or options.
+fn pair(revision: u64, name: Option<bool>, actions: bool) -> Document {
+    let mut children: Vec<Widget> = Vec::new();
+    if let Some(enabled) = name {
+        let mut widget = entry("name");
+        if let Widget::TextEntry { enabled: on, .. } = &mut widget {
+            *on = enabled;
+        }
+        children.push(widget);
+    }
+    children.extend([choice("go"), choice("next")]);
+    let mut doc = screen(children);
+    if actions {
+        doc = doc.with_action("go").unwrap().with_action("next").unwrap();
+        doc = doc.with_shortcut("go", letter('m')).unwrap();
+    }
+    doc.with_revision(revision)
+}
+
+/// KG-08d after a lost entry (Installer's review): the cursor is one the
+/// person did not choose from there, so the first Enter only confirms it,
+/// an action's or an option's, and the next one, once a frame shows it,
+/// acts. In the entry, Enter on an action gave nothing.
+#[test]
+fn enter_after_a_lost_entry_first_confirms_the_cursor() {
+    let mut r = renderer();
+    for actions in [true, false] {
+        let mut gate = shown(&mut r, pair(1, Some(true), actions));
+        let expected = if actions {
+            RasterOutcome::Continue
+        } else {
+            select("go")
+        };
+        assert_eq!(gate.handle(RasterKey::Activate), Ok(expected));
+        let mut gate = shown(&mut r, pair(1, Some(true), actions));
+        gate.replace_document(pair(2, Some(false), actions));
+        present(&mut r, &mut gate);
+        let first = gate.handle(RasterKey::Activate);
+        assert_eq!(first, Ok(RasterOutcome::Continue), "{actions}");
+        present(&mut r, &mut gate);
+        assert_eq!(gate.handle(RasterKey::Activate), Ok(select("go")));
+    }
+}
+
+/// The same for an Enter held behind an edit, given by `ReleaseHeld` on
+/// the answer that disables the entry: it only confirms.
+#[test]
+fn a_held_enter_after_a_lost_entry_only_confirms() {
+    let mut r = renderer();
+    for actions in [true, false] {
+        let mut gate = shown(&mut r, pair(1, Some(true), actions));
+        let typed = gate.handle(RasterKey::Edit(TextEdit::Insert("x".into())));
+        assert!(matches!(typed, Ok(RasterOutcome::Entry(_))));
+        assert_eq!(
+            gate.handle(RasterKey::Activate),
+            Ok(RasterOutcome::Continue)
+        );
+        gate.replace_document(pair(2, Some(false), actions));
+        present(&mut r, &mut gate);
+        let released = gate.handle(RasterKey::ReleaseHeld);
+        assert_eq!(released, Ok(RasterOutcome::Continue), "{actions}");
+        present(&mut r, &mut gate);
+        assert_eq!(gate.handle(RasterKey::Activate), Ok(select("go")));
+    }
+}
+
+/// The person's navigation ends a lost entry's memory even where it moves
+/// nothing (Installer's review): one action, no OK and no Back, the entry
+/// removed; the arrows, Tab, Home, a click on the row and the confirming
+/// Enter each give the letter back to the action. The wheel and the page
+/// keys only scroll, and end nothing.
+#[test]
+fn the_persons_navigation_ends_a_lost_entry() {
+    let mut r = renderer();
+    fn lone(revision: u64, name: bool) -> Document {
+        let mut children: Vec<Widget> = Vec::new();
+        if name {
+            children.push(entry("name"));
+        }
+        children.push(choice("go"));
+        screen(children)
+            .with_action("go")
+            .unwrap()
+            .with_shortcut("go", letter('m'))
+            .unwrap()
+            .with_revision(revision)
+    }
+    fn lost(r: &mut GraphicalRenderer) -> ControllerGate {
+        let mut gate = shown(r, lone(1, true));
+        gate.replace_document(lone(2, false));
+        present(r, &mut gate);
+        gate
+    }
+    let mut keep = Vec::new();
+    for key in [
+        RasterKey::LineDown,
+        RasterKey::LineUp,
+        RasterKey::PageDown,
+        RasterKey::PageUp,
+    ] {
+        let mut gate = lost(&mut r);
+        gate.handle(key.clone()).unwrap();
+        present(&mut r, &mut gate);
+        keep.push((key, gate.handle(RasterKey::Shortcut(letter('m')))));
+    }
+    for (key, outcome) in keep {
+        assert_eq!(outcome, Ok(RasterOutcome::Continue), "{key:?}");
+    }
+    for key in [
+        RasterKey::Next,
+        RasterKey::Previous,
+        RasterKey::NextZone,
+        RasterKey::PreviousZone,
+        RasterKey::Top,
+        RasterKey::Bottom,
+        RasterKey::Point(Target::Row(0)),
+        RasterKey::Activate,
+    ] {
+        let mut gate = lost(&mut r);
+        let outcome = gate.handle(key.clone());
+        assert_eq!(outcome, Ok(RasterOutcome::Continue), "{key:?}");
+        present(&mut r, &mut gate);
+        let letter = gate.handle(RasterKey::Shortcut(letter('m')));
+        assert_eq!(letter, Ok(select("go")), "{key:?}");
+    }
+}
+
+/// The same through the gate: once a frame of the revision that took the
+/// entry away is presented, a letter alone still gives nothing.
+#[test]
+fn through_the_gate_a_lost_entry_keeps_a_letter_alone_from_acting() {
+    let mut r = renderer();
+    let mut gate = shown(&mut r, form(1, Some(true)));
+    gate.replace_document(form(2, Some(false)));
+    present(&mut r, &mut gate);
+    let outcome = gate.handle(RasterKey::Shortcut(letter('n')));
+    assert_eq!(outcome, Ok(RasterOutcome::Continue));
+    present(&mut r, &mut gate);
+    let outcome = gate.handle(RasterKey::Shortcut(f(1)));
+    assert_eq!(outcome, Ok(select("help")));
+}
+
+/// A form with the text entry `name` and the options `a` and `b`, each
+/// enabled or not.
+fn options(revision: u64, name: bool, a: bool) -> Document {
+    let mut widget = entry("name");
+    if let Widget::TextEntry { enabled, .. } = &mut widget {
+        *enabled = name;
+    }
+    let mut first = choice("a");
+    if let Widget::Choice(choice) = &mut first {
+        choice.enabled = a;
+    }
+    screen(vec![widget, first, choice("b")]).with_revision(revision)
+}
+
+/// KG-08d across a lost entry (Installer's review): a revision that moves
+/// the cursor while the entry is lost is remembered when the entry is
+/// given back, so that Enter there first confirms the cursor, as it does
+/// when the entry was never lost.
+#[test]
+fn a_cursor_moved_while_the_entry_is_lost_stays_moved() {
+    let mut r = renderer();
+    let cases: [&[(bool, bool)]; 3] = [
+        // Never lost: `a` disabled.
+        &[(true, false)],
+        // The entry disabled, then `a`, then the entry enabled again.
+        &[(false, true), (false, false), (true, false)],
+        // The entry and `a` disabled together, then the entry enabled.
+        &[(false, false), (true, false)],
+    ];
+    for steps in cases {
+        let mut gate = shown(&mut r, options(1, true, true));
+        assert_eq!(gate.focused_choice(), Some("a"));
+        for (revision, (name, a)) in (2..).zip(steps.iter().copied()) {
+            gate.replace_document(options(revision, name, a));
+            present(&mut r, &mut gate);
+        }
+        assert_eq!(gate.focused_choice(), Some("b"), "{steps:?}");
+        let first = gate.handle(RasterKey::Activate);
+        assert_eq!(first, Ok(RasterOutcome::Continue), "{steps:?}");
+        present(&mut r, &mut gate);
+        assert_eq!(gate.handle(RasterKey::Activate), Ok(select("b")));
+    }
+}
