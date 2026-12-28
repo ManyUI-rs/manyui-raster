@@ -226,7 +226,7 @@ use manyui_core::{
     has_menus, menu_entries, route_shortcut, route_standard, CaretMove, CommandIntent, Document,
     EntryIntent, ItemAction, ItemIntent, ListFocus, ListKey, Screen, Select, Shortcut,
     ShortcutFocus, ShortcutRoute, SplitIntent, StandardCommand, StandardSource, TextEdit,
-    TileFocus, TileKey, Widget,
+    TileFocus, TileKey, Widget, NEED_BLOCK,
 };
 use manyui_gate::{Controller, FocusCause, FocusRefused, KeyKind, StaleScreen};
 
@@ -349,6 +349,14 @@ pub enum RasterKey {
     /// Tiles: leave the current level (Backspace). Text entry: delete the
     /// grapheme cluster before the caret, as `Edit(TextEdit::Backspace)`.
     ZoomOut,
+    /// One line up or down, as the wheel gives them ([`wheel_keys`]): the
+    /// content scrolls. Past the end of what is drawn, over a windowed tree
+    /// or table that holds no more rows that way (the one with the focus,
+    /// else, on a screen without regions, the only one), an
+    /// `ItemAction::Need` asks for the block around the next row, once
+    /// until a revision holds it, the focus left where it is and nothing
+    /// activated (MUI-026); the frame of that revision shows that row where
+    /// the scroll goes on.
     LineUp,
     LineDown,
     PageUp,
@@ -382,9 +390,11 @@ pub enum RasterKey {
     /// document refuses gives [`RasterOutcome::Continue`].
     Edit(TextEdit),
     /// Give the key held while edits were in flight, once the host has
-    /// answered them all ([`RasterController::release`]). Through a gate,
-    /// which never lends its controller out, send it after each new
-    /// revision of the screen is presented and before the next key.
+    /// answered them all ([`RasterController::release`]), else the select
+    /// of the row a person's `need` asked for, once a revision holding it
+    /// is presented (MUI-026, MUI-027). Through a gate, which never lends
+    /// its controller out, send it after each new revision of the screen is
+    /// presented and before the next key.
     ReleaseHeld,
     /// Show the list's cursor and act on nothing (KG-08c): scroll it into
     /// view when the frame on screen did not draw its row whole in view,
@@ -848,6 +858,31 @@ pub struct RasterController {
     platform: KeyPlatform,
     /// The layout regions' focus memory, splits and panes (MUI-070).
     regions: RegionState,
+    /// The focused text entry that a revision removed or disabled, by ID,
+    /// until the person or the host moves the focus (MUI-027), as in the
+    /// text console: the focus is on the choices meanwhile (KG-08d), the
+    /// shortcuts are routed as in an entry (IA-13, IA-14), and a revision
+    /// that holds it enabled again gives it the focus back.
+    kept_entry: Option<String>,
+    /// The row a person's `need` asked for, reached by the revision that
+    /// answered it (MUI-026, MUI-027): its tree or table and its item,
+    /// to tell the host with a select once a frame has shown it.
+    reached: Option<(usize, String)>,
+    /// A wheel step past the rows a windowed tree or table holds asked for
+    /// more (MUI-026): the row to show once they arrive.
+    anchor: Option<Anchor>,
+}
+
+/// The row a wheel step asked for past the rows held (MUI-026): once a
+/// revision holds it, the frame shows it where the scroll goes on, at the
+/// bottom of the view going down, at the top going up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Anchor {
+    /// The tree or table, as an index of the document's collections.
+    collection: usize,
+    /// The row's absolute position (MUI-026).
+    position: u64,
+    down: bool,
 }
 
 /// Whether Enter or OK in `zone` acts on the list's cursor `cursor`, a
@@ -897,6 +932,44 @@ fn acknowledges(zone: Zone, key: &RasterKey) -> bool {
     }
 }
 
+/// The window of the tree or table `widget`: the absolute position of its
+/// first row held, the rows held and its total (MUI-026).
+fn window_of(widget: &Widget) -> Option<(u64, u64, u64)> {
+    let (held, window) = match widget {
+        Widget::Tree { rows, window, .. } => (rows.len() as u64, window),
+        Widget::Table { rows, window, .. } => (rows.len() as u64, window),
+        _ => return None,
+    };
+    Some(match window {
+        Some(window) => (window.offset, held, window.total),
+        None => (0, held, held),
+    })
+}
+
+/// The row a `need` asked for at `target`, when `list`, just rebased on
+/// `document`, went there (MUI-027: the target found by absolute position,
+/// the last row if the total shrank below it) and the host's `focused` is
+/// not that row already: the host does not know it yet. `None` while it
+/// still waits, or when the host's `focused` took the focus elsewhere.
+///
+/// `ListFocus::rebase` says nothing of it; this reads it from the outside.
+fn reached(document: &Document, list: &ListFocus, target: u64) -> Option<String> {
+    if list.pending().is_some() {
+        return None;
+    }
+    let widget = collections(document)
+        .into_iter()
+        .find(|widget| widget.id() == list.widget())?;
+    let (_, _, total) = window_of(widget)?;
+    let item = list.focused_item()?;
+    let host = match widget {
+        Widget::Tree { focused, .. } | Widget::Table { focused, .. } => focused.as_deref(),
+        _ => None,
+    };
+    (list.position() == Some(target.min(total.saturating_sub(1))) && host != Some(item))
+        .then(|| item.to_owned())
+}
+
 fn first_enabled(screen: &Screen) -> Option<usize> {
     screen.choices.iter().position(|choice| choice.enabled)
 }
@@ -924,12 +997,25 @@ impl RasterController {
     pub(crate) fn follow(&mut self, document: &Document) {
         (self.ok, self.back) = chrome(document);
         let entries = enabled_entries(document);
+        let find = |id: &str| entries.iter().position(|entry| entry.id == id);
         if let Zone::Entry(at) = self.zone {
-            let id = self.entries.get(at).map(|entry| entry.id.as_str());
-            self.zone = entries
-                .iter()
-                .position(|entry| Some(entry.id.as_str()) == id)
-                .map_or(Zone::Choices, Zone::Entry);
+            let id = self.entries.get(at).map(|entry| entry.id.clone());
+            match id.as_deref().and_then(find) {
+                Some(at) => self.zone = Zone::Entry(at),
+                // Removed or disabled: the focus to the choices, the entry
+                // kept by ID (MUI-027).
+                None => {
+                    self.zone = Zone::Choices;
+                    self.kept_entry = id;
+                }
+            }
+        } else if self.zone == Zone::Choices {
+            // Enabled again before the person or the host moved the focus:
+            // given back, where the person left it.
+            if let Some(at) = self.kept_entry.as_deref().and_then(find) {
+                self.zone = Zone::Entry(at);
+                self.kept_entry = None;
+            }
         }
         self.entries = entries;
         if !self.has(self.zone) {
@@ -939,12 +1025,28 @@ impl RasterController {
             self.revision = document.revision();
             self.edits_in_flight = self.edits_in_flight.saturating_sub(1);
             let before = self.focused_item_owned();
-            for collection in &mut self.collections {
-                collection.rebase(document);
+            for (c, collection) in self.collections.iter_mut().enumerate() {
+                let Collection::List(list) = collection else {
+                    collection.rebase(document);
+                    continue;
+                };
+                let asked = list.pending();
+                list.rebase(document);
+                if let Some(item) = asked.and_then(|target| reached(document, list, target)) {
+                    self.reached = Some((c, item));
+                }
             }
             self.in_view = false;
             if self.focused_item_owned() != before {
                 self.reveal = true;
+            }
+            // The rows a wheel step asked for: awaited while this revision
+            // does not hold them, then asked for again if need be.
+            if self
+                .anchor_index(document)
+                .is_none_or(|(_, index, _)| index.is_none())
+            {
+                self.anchor = None;
             }
             // Nothing of the new revision has been drawn yet, and it lifts
             // the guards against a held Enter (CM-10) and against a second
@@ -1212,6 +1314,10 @@ impl RasterController {
     /// for this controller), applied to `document` once it is the host's
     /// answer to every edit: [`RasterOutcome::Continue`] when no key is
     /// held, or while an edit is still in flight, when the key stays held.
+    /// Without a held key, the select of the row a person's `need` asked
+    /// for, once, when the revision answering it went there and a frame of
+    /// it has shown that row focused (MUI-026, MUI-027): the host learns
+    /// where the focus is without waiting for the next key.
     /// Call it with each new document of the screen, after drawing it and
     /// before the next key: a held key not released before the next key is
     /// dropped. A new screen needs a new controller, so a held key never
@@ -1226,7 +1332,50 @@ impl RasterController {
         }
         match self.held.take() {
             Some(key) => self.handle(document, key),
-            None => Ok(RasterOutcome::Continue),
+            None => Ok(self.tell_reached(document)),
+        }
+    }
+
+    /// The select of the row a person's `need` asked for, once the
+    /// revision answering it went there (MUI-026, MUI-027), so that the
+    /// host knows where the focus is without waiting for the next key: only
+    /// once a frame of the revision followed has drawn that row focused,
+    /// whole in view, and so, through the gate, presented it, while its
+    /// tree or table still has the focus on it; once. A navigation, as the
+    /// select of a key's move is. Given by [`Self::release`], which a host
+    /// calls after each new revision is presented.
+    fn tell_reached(&mut self, document: &Document) -> RasterOutcome {
+        let Some((c, item)) = self.reached.clone() else {
+            return RasterOutcome::Continue;
+        };
+        let Some(Collection::List(list)) = self.collections.get(c) else {
+            self.reached = None;
+            return RasterOutcome::Continue;
+        };
+        if self.zone != Zone::Collection(c) || list.focused_item() != Some(item.as_str()) {
+            // The person moved on, and their own key told the host.
+            self.reached = None;
+            return RasterOutcome::Continue;
+        }
+        let widget = list.widget().to_owned();
+        let shown = self
+            .drawn_item
+            .as_ref()
+            .is_some_and(|(drawn, row)| *drawn == widget && *row == item);
+        if !self.drawn || !shown {
+            // Not shown yet: told once a frame shows it.
+            return RasterOutcome::Continue;
+        }
+        self.reached = None;
+        let intent = ItemIntent {
+            screen_id: document.screen_id().to_owned(),
+            revision: document.revision(),
+            widget,
+            action: ItemAction::Select(item),
+        };
+        match document.check_item_intent(&intent) {
+            Ok(()) => RasterOutcome::Intent(intent),
+            Err(_) => RasterOutcome::Continue,
         }
     }
 
@@ -1643,8 +1792,16 @@ impl RasterController {
         RasterOutcome::Command(intent)
     }
 
-    /// Where the focus is, as the core routes a shortcut from it.
+    /// Where the focus is, as the core routes a shortcut from it. A text
+    /// entry too while the one a revision took away is kept
+    /// ([`Self::kept_entry`]), as in the text console: the person may still
+    /// be typing, so that a letter alone is never an action's shortcut
+    /// there, and a function key or Ctrl with a letter acts as in an entry
+    /// (MUI-027, IA-13, IA-14).
     fn shortcut_focus(&self) -> ShortcutFocus<'_> {
+        if self.kept_entry.is_some() {
+            return ShortcutFocus::Entry;
+        }
         match self.zone {
             Zone::Collection(c) => match self.collections.get(c) {
                 Some(collection) => ShortcutFocus::Collection {
@@ -1799,6 +1956,103 @@ impl RasterController {
         Some(intent.map_or(RasterOutcome::Continue, RasterOutcome::Intent))
     }
 
+    /// A line step, the wheel's, past the end of what is drawn, over a
+    /// windowed tree or table that holds no more rows that way (MUI-026:
+    /// every row is reachable): a `need` for the block around the next row,
+    /// as a key's would ask, centred on it, leaving the focus where it is
+    /// and activating nothing; then nothing more that way until the rows
+    /// arrive, and the frame that draws them shows that row where the
+    /// scroll goes on ([`Anchor`]). The tree or table is the one with the
+    /// focus, else, on a screen without regions, the only windowed one.
+    /// `None` when the step scrolls as before.
+    fn wheel_need(&mut self, document: &Document, down: bool) -> Option<RasterOutcome> {
+        if self
+            .anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.down != down)
+        {
+            // The other way: the rows asked for are no longer awaited.
+            self.anchor = None;
+        }
+        let page = self.page?;
+        let at_end = if down {
+            self.offset >= page.max_offset
+        } else {
+            self.offset == 0
+        };
+        if !at_end {
+            return None;
+        }
+        let widgets = collections(document);
+        // A tree or table with rows past its window that way: its index,
+        // the next row's position and the total.
+        let beyond = |c: usize| -> Option<(usize, u64, u64)> {
+            let widget = widgets.get(c)?;
+            let (offset, held, total) = window_of(widget)?;
+            let next = if down {
+                Some(offset + held).filter(|next| *next < total)
+            } else {
+                offset.checked_sub(1)
+            };
+            next.map(|next| (c, next, total))
+        };
+        let (c, next, total) = match self.zone {
+            Zone::Collection(c) => beyond(c),
+            _ if !self.has_regions() => {
+                let mut windowed = (0..widgets.len()).filter_map(beyond);
+                match (windowed.next(), windowed.next()) {
+                    (Some(only), None) => Some(only),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }?;
+        if self.anchor.is_some() {
+            // Asked already: nothing more until the rows arrive.
+            return Some(RasterOutcome::Continue);
+        }
+        let count = u64::from(NEED_BLOCK).min(total);
+        let first = next.saturating_sub(count / 2).min(total - count);
+        let intent = ItemIntent {
+            screen_id: document.screen_id().to_owned(),
+            revision: document.revision(),
+            widget: widgets[c].id().to_owned(),
+            action: ItemAction::Need {
+                first,
+                count: count as u32,
+            },
+        };
+        document.check_item_intent(&intent).ok()?;
+        self.anchor = Some(Anchor {
+            collection: c,
+            position: next,
+            down,
+        });
+        Some(RasterOutcome::Intent(intent))
+    }
+
+    /// The row a wheel step asked for, to show once a frame draws it: its
+    /// tree or table, its index among the rows `document` holds, if it
+    /// holds it, and whether the step went down. `None` when nothing was
+    /// asked.
+    pub(crate) fn anchor_index(&self, document: &Document) -> Option<(usize, Option<usize>, bool)> {
+        let anchor = self.anchor.as_ref()?;
+        let index = collections(document)
+            .get(anchor.collection)
+            .and_then(|widget| window_of(widget))
+            .and_then(|(offset, held, _)| {
+                let index = anchor.position.checked_sub(offset)?;
+                (index < held).then_some(index as usize)
+            });
+        Some((anchor.collection, index, anchor.down))
+    }
+
+    /// A frame drew the row the wheel asked for, or a revision answered
+    /// without it: no longer awaited.
+    pub(crate) fn clear_anchor(&mut self) {
+        self.anchor = None;
+    }
+
     fn scroll_key(&mut self, key: &RasterKey) {
         match key {
             RasterKey::Previous | RasterKey::PreviousZone | RasterKey::LineUp => {
@@ -1912,6 +2166,10 @@ impl RasterController {
                 return RasterOutcome::Continue;
             }
             RasterKey::LineUp | RasterKey::LineDown => {
+                let down = key == RasterKey::LineDown;
+                if let Some(outcome) = self.wheel_need(document, down) {
+                    return outcome;
+                }
                 self.scroll_key(&key);
                 return RasterOutcome::Continue;
             }
@@ -2036,6 +2294,9 @@ impl Controller for RasterController {
             drawn_on: None,
             platform: KeyPlatform::default(),
             regions: RegionState::new(document),
+            kept_entry: None,
+            reached: None,
+            anchor: None,
         };
         controller.sync_index(document);
         controller
@@ -2089,7 +2350,18 @@ impl Controller for RasterController {
         if acknowledges(self.zone, &key) {
             self.cursor_moved = false;
         }
+        if !matches!(key, RasterKey::LineUp | RasterKey::LineDown) {
+            // Any other key of the person's: the wheel's rows are no longer
+            // shown by themselves (the focus may be scrolled into view).
+            self.anchor = None;
+        }
+        let focus = (self.zone, self.selected);
         let outcome = self.handle_key(document, key);
+        if (self.zone, self.selected) != focus {
+            // The person moved the focus: the entry a revision took away is
+            // not given back, nor routed as (MUI-027).
+            self.kept_entry = None;
+        }
         self.sync_index(document);
         if matches!(outcome, RasterOutcome::Entry(_)) && document.revision().is_some() {
             self.edits_in_flight = self.edits_in_flight.saturating_add(1);
@@ -2176,6 +2448,9 @@ impl Controller for RasterController {
         };
         self.screen = screen;
         self.selected = selected;
+        // The host's focus: an entry a revision took away is not given
+        // back (MUI-027).
+        self.kept_entry = None;
         // Into another layout region: shown before a key acts there
         // (MUI-070 LR-20).
         self.choice_moved_region(document, before.as_deref());

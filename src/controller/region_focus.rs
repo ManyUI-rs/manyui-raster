@@ -99,7 +99,7 @@ fn main_of(regions: &[Region<'_>]) -> usize {
 
 impl RasterController {
     /// Whether the screen followed has layout regions.
-    fn has_regions(&self) -> bool {
+    pub(super) fn has_regions(&self) -> bool {
         !self.regions.ids.is_empty()
     }
 

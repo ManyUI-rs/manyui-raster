@@ -1088,6 +1088,24 @@ impl GraphicalRenderer {
                 }
             }
         }
+        // The row a wheel step asked for past the rows held (MUI-026), once
+        // a revision holds it: shown where the scroll goes on, at the
+        // bottom of the view going down, at the top going up.
+        if let Some((collection, index, down)) = controller.anchor_index(document) {
+            let row = index.and_then(|index| {
+                plan.targets.iter().find(|target| {
+                    target.content
+                        && target.pane == 0
+                        && target.target == Target::Item { collection, index }
+                })
+            });
+            if let Some(row) = row {
+                let (_, y, _, h) = row.rect;
+                let top = if down { y + h - visible as i32 } else { y };
+                offset = (top.max(0) as u32).min(max_offset);
+                controller.clear_anchor();
+            }
+        }
         // Drawn whole and in view: only then may the focused row or tile be
         // activated (MUI-029).
         let in_view = plan.item_focus.is_some_and(|(top, bottom)| {

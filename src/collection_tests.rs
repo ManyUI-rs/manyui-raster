@@ -5,8 +5,8 @@
 
 use super::*;
 use manyui_core::{
-    Align, Choice, Column, ItemAction, Shading, Sort, SortDirection, TableRow, Tile, Tone, TreeRow,
-    Window,
+    Align, Choice, Column, ItemAction, ItemIntent, Shading, Sort, SortDirection, TableRow, Tile,
+    Tone, TreeRow, Window,
 };
 
 const WIDTH: u32 = 1280;
@@ -787,4 +787,195 @@ fn centred_number_and_decimal_columns_are_placed() {
     let right = column_x + column_w - unit;
     assert_eq!(drawn[2].0 + drawn[2].1, right);
     assert_eq!(drawn[4].0 + drawn[4].1, right);
+}
+
+/// The item intent of `outcome`, in full.
+fn item_intent(outcome: Result<RasterOutcome, GateError>) -> Option<ItemIntent> {
+    match outcome {
+        Ok(RasterOutcome::Intent(intent)) => Some(intent),
+        _ => None,
+    }
+}
+
+/// MUI-026, MUI-027: when the revision answering a person's `need` holds
+/// the row it asked for, the focus goes there, and the host is told with a
+/// select on that row: once, after a frame of that revision is presented,
+/// with the next `ReleaseHeld`, which a host sends after each revision.
+#[test]
+fn a_need_answered_selects_the_row_it_asked_for_once_shown() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, files(256, 0, 2000, 1, None));
+    assert!(matches!(
+        action(gate.handle(RasterKey::Bottom)),
+        Some(ItemAction::Need { .. })
+    ));
+    assert_eq!(gate.focused_item(), Some(("t", "r0")));
+    present(&mut renderer, &mut gate);
+    // A revision that does not hold it yet: still waiting, nothing said.
+    gate.replace_document(files(256, 0, 2000, 2, None));
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_item(), Some(("t", "r0")));
+    assert_eq!(
+        gate.handle(RasterKey::ReleaseHeld),
+        Ok(RasterOutcome::Continue)
+    );
+    // The answer: not before a frame of it is presented.
+    gate.replace_document(files(256, 1744, 2000, 3, None));
+    assert_eq!(
+        gate.handle(RasterKey::ReleaseHeld),
+        Err(GateError::NotOnScreen)
+    );
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_item(), Some(("t", "r1999")));
+    let select = item_intent(gate.handle(RasterKey::ReleaseHeld)).unwrap();
+    assert_eq!(select.action, ItemAction::Select("r1999".into()));
+    assert_eq!((select.widget.as_str(), select.revision), ("t", Some(3)));
+    // Once.
+    present(&mut renderer, &mut gate);
+    assert_eq!(
+        gate.handle(RasterKey::ReleaseHeld),
+        Ok(RasterOutcome::Continue)
+    );
+    // Page Down past the rows held works alike.
+    let mut gate = shown(&mut renderer, files(256, 0, 2000, 1, Some("r250")));
+    assert!(matches!(
+        action(gate.handle(RasterKey::PageDown)),
+        Some(ItemAction::Need { .. })
+    ));
+    gate.replace_document(files(256, 128, 2000, 2, None));
+    present(&mut renderer, &mut gate);
+    let (_, item) = gate.focused_item().unwrap();
+    let item = item.to_owned();
+    assert_ne!(item, "r250");
+    assert_eq!(
+        action(gate.handle(RasterKey::ReleaseHeld)),
+        Some(ItemAction::Select(item))
+    );
+}
+
+/// No select when the host moved the focus in its answer, nor once the
+/// person has moved it again.
+#[test]
+fn a_need_answered_otherwise_selects_nothing() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, files(256, 0, 2000, 1, None));
+    gate.handle(RasterKey::Bottom).unwrap();
+    gate.replace_document(files(256, 1744, 2000, 2, Some("r1800")));
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_item(), Some(("t", "r1800")));
+    assert_eq!(
+        gate.handle(RasterKey::ReleaseHeld),
+        Ok(RasterOutcome::Continue)
+    );
+    let mut gate = shown(&mut renderer, files(256, 0, 2000, 1, None));
+    gate.handle(RasterKey::Bottom).unwrap();
+    gate.replace_document(files(256, 1744, 2000, 2, None));
+    present(&mut renderer, &mut gate);
+    assert_eq!(
+        action(gate.handle(RasterKey::Previous)),
+        Some(ItemAction::Select("r1998".into()))
+    );
+    present(&mut renderer, &mut gate);
+    assert_eq!(
+        gate.handle(RasterKey::ReleaseHeld),
+        Ok(RasterOutcome::Continue)
+    );
+}
+
+/// MUI-026: the wheel reaches every row of a windowed table. At the end of
+/// what is drawn, a wheel step past the rows held asks for the next ones
+/// with a `need`, once until they arrive, moving and activating nothing;
+/// the frame of the answer shows the row after those that were drawn, so
+/// that the scroll goes on where it was.
+#[test]
+fn the_wheel_asks_for_rows_past_the_window() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, files(256, 0, 2000, 1, None));
+    let mut needs = Vec::new();
+    for _ in 0..20 {
+        for key in wheel_keys(-100) {
+            if let Some(intent) = item_intent(gate.handle(key)) {
+                needs.push(intent.action);
+            }
+        }
+        present(&mut renderer, &mut gate);
+    }
+    assert_eq!(
+        needs,
+        vec![ItemAction::Need {
+            first: 128,
+            count: 256
+        }]
+    );
+    assert_eq!(gate.focused_item(), Some(("t", "r0")));
+    // The rows drawn whole in view, by index in the window.
+    let shown_rows = |renderer: &GraphicalRenderer| -> Vec<usize> {
+        let rows: Vec<(usize, u32)> = renderer
+            .targets()
+            .iter()
+            .filter_map(|(target, rect)| match target {
+                Target::Item { index, .. } => Some((index, rect.height)),
+                _ => None,
+            })
+            .collect();
+        let whole = rows.iter().map(|(_, height)| *height).max().unwrap_or(0);
+        rows.into_iter()
+            .filter(|(_, height)| *height == whole)
+            .map(|(index, _)| index)
+            .collect()
+    };
+    // The last held row is in view.
+    assert!(shown_rows(&renderer).contains(&255));
+    gate.replace_document(files(256, 128, 2000, 2, None));
+    present(&mut renderer, &mut gate);
+    // Row 256, the first new one, is now index 128, at the bottom.
+    let rows = shown_rows(&renderer);
+    assert!(rows.contains(&128), "{rows:?}");
+    assert!(!rows.contains(&129), "{rows:?}");
+    // The window no longer holds `r0`: the table has no focus now, by the
+    // core's rule for a focused row gone (MUI-027), not by the wheel's.
+    assert_eq!(gate.focused_item(), None);
+    // On: the next block.
+    let mut needs = Vec::new();
+    for _ in 0..20 {
+        for key in wheel_keys(-100) {
+            if let Some(intent) = item_intent(gate.handle(key)) {
+                needs.push(intent.action);
+            }
+        }
+        present(&mut renderer, &mut gate);
+    }
+    assert_eq!(
+        needs,
+        vec![ItemAction::Need {
+            first: 256,
+            count: 256
+        }]
+    );
+    // Up from the top of a window asks for the rows before it.
+    let mut gate = shown(&mut renderer, files(256, 1000, 2000, 1, None));
+    let up: Vec<ItemAction> = wheel_keys(1)
+        .filter_map(|key| item_intent(gate.handle(key)).map(|intent| intent.action))
+        .collect();
+    assert_eq!(
+        up,
+        vec![ItemAction::Need {
+            first: 871,
+            count: 256
+        }]
+    );
+    assert_eq!(gate.focused_item(), Some(("t", "r1000")));
+}
+
+/// A table held whole keeps its plain scrolling: the wheel never asks.
+#[test]
+fn the_wheel_never_asks_for_a_table_held_whole() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, files(256, 0, 256, 1, None));
+    for _ in 0..10 {
+        for key in wheel_keys(-100).chain(wheel_keys(100)) {
+            assert_eq!(gate.handle(key), Ok(RasterOutcome::Continue));
+        }
+        present(&mut renderer, &mut gate);
+    }
 }
