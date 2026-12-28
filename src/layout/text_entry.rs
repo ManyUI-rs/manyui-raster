@@ -250,6 +250,7 @@ impl Builder<'_, '_> {
                 widget: String::new(),
                 rect: (x, y, w, h),
                 content: !self.in_footer,
+                pane: self.pane,
             });
             self.entry_hits.push(EntryHit { entry, carets });
         }
@@ -356,6 +357,9 @@ mod tests {
             scrolls: &[],
             entry_scrolls: Vec::new(),
             entry_hits: Vec::new(),
+            pane: 0,
+            cursor_pane: 0,
+            marked: None,
             secrets: Vec::new(),
             named: Vec::new(),
             hidden: Vec::new(),

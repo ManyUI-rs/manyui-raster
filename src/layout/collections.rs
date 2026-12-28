@@ -562,6 +562,7 @@ impl Builder<'_, '_> {
                 widget: held.id.to_owned(),
                 rect: (self.x, y, self.w, row_h),
                 content: true,
+                pane: self.pane,
             });
             if let (Some(tree), Some(&first)) = (row.tree, xs.first()) {
                 let lead_x = first + tree.depth.min(TREE_INDENT_LEVELS) as i32 * level_w;
@@ -586,6 +587,7 @@ impl Builder<'_, '_> {
                         widget: held.id.to_owned(),
                         rect: (lead_x - pad / 2, y, level_w + pad / 2, row_h),
                         content: true,
+                        pane: self.pane,
                     });
                 }
                 if tree.depth > TREE_INDENT_LEVELS {
@@ -797,6 +799,7 @@ impl Builder<'_, '_> {
                 widget: id.clone(),
                 rect: (x0, y0, w, h),
                 content: true,
+                pane: self.pane,
             });
         }
         // The selection, last, ringed on at least a few pixels (MUI-029).

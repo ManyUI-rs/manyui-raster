@@ -185,20 +185,58 @@
 //! that revision has shown it (CM-13a). Otherwise the menu closes, a key
 //! that arrives with that revision gives nothing, and the next frame says
 //! why, once (`Labels::menu_closed`), to assistive technology too.
+//!
+//! # Layout regions (MUI-070 §5, §6)
+//!
+//! On a screen with regions the focus starts in `Main`'s first zone
+//! (`Document::first_focus`, LR-17). [`RasterKey::NextRegion`] (F6) and
+//! [`RasterKey::PreviousRegion`] (Shift+F6) move it to the next, or
+//! previous, region that has a focus zone, in document order, the footer
+//! (with OK and Back) last, wrapping around, to the zone that last had the
+//! focus there, else its first (LR-18, LR-19). A region without a focus
+//! zone is skipped where it is drawn; where the frame on screen collapsed
+//! it into the region bar, it is shown read-only: nothing has the focus,
+//! Enter and every other key act on nothing, the scroll keys scroll it,
+//! F6 moves on, and Tab and Shift+Tab go to the next, or previous, zone in
+//! another region (LR-18). Tab and Shift+Tab go through every zone of every
+//! region, in document order, wrapping around (LR-23); Up and Down stay
+//! among the choices of the focused one. Once the focus moves into another
+//! region, only F6, Tab, a press, Cancel and Interrupt act until a frame
+//! has drawn that region (LR-20). F6 gives no intent (LR-22).
+//!
+//! A press on a splitter ([`Target::Splitter`]) focuses it and starts a
+//! drag: [`SplitMove::Drag`] moves it as renderer state, which reaches the
+//! host only once [`SplitMove::Drop`] ends it, as one
+//! [`RasterOutcome::Split`] (LR-26, LR-27). Once it has the focus, Left and
+//! Right move it by [`crate::SPLIT_STEP`] logical pixels, as it moves on
+//! the canvas, Enter and a double click collapse its region, and Tab goes
+//! back to the zone it was focused from: it is not a Tab stop (LR-30,
+//! LR-31). Assistive technology sets its width ([`SplitMove::Set`]) or
+//! steps it ([`SplitMove::Step`]). Each move gives its intent, checked with
+//! `Document::check_split_intent`; it is a navigation, never held behind
+//! edits (LR-27). A release on a region bar's button ([`Target::Region`])
+//! shows that region, and restores it when the person had collapsed it
+//! (LR-12, LR-31). The renderer follows a split hint that changed from one
+//! revision to the next, else keeps its own split (LR-28), and each region's
+//! pane keeps its scroll.
 
 use std::sync::Arc;
 
 use manyui_core::{
     has_menus, menu_entries, route_shortcut, route_standard, CaretMove, CommandIntent, Document,
     EntryIntent, ItemAction, ItemIntent, ListFocus, ListKey, Screen, Select, Shortcut,
-    ShortcutFocus, ShortcutRoute, StandardCommand, StandardSource, TextEdit, TileFocus, TileKey,
-    Widget,
+    ShortcutFocus, ShortcutRoute, SplitIntent, StandardCommand, StandardSource, TextEdit,
+    TileFocus, TileKey, Widget,
 };
 use manyui_gate::{Controller, FocusCause, FocusRefused, KeyKind, StaleScreen};
 
 use crate::canvas::PixelRect;
 use crate::drawing::DrawingArea;
 use crate::menu::{receivable, shortcut_bindings, standard_key, KeyPlatform, Menu};
+
+mod region_focus;
+
+use region_focus::RegionState;
 
 /// What a pointer can hit in a drawn frame. A choice is its index among
 /// the document's choices, in the order of `Document::choice_screen`. A
@@ -238,13 +276,21 @@ pub enum Target {
     /// Everywhere outside the open row menu's box: a press closes the
     /// menu and does nothing else (CM-11).
     OutsideMenu,
+    /// The splitter of the layout region `region`, a `Navigation` or
+    /// `Aside`, as an index of the document's regions in document order
+    /// (MUI-070 LR-30): a press focuses it and starts a drag
+    /// ([`SplitMove::Drag`]); a double click collapses its region.
+    Splitter(usize),
+    /// The button of the layout region `region` in the region bar (MUI-070
+    /// LR-12): one click shows the region, and acts on nothing in it.
+    Region(usize),
 }
 
 impl Target {
     /// Whether one click acts on it: every target but a list row, a tree
     /// or table row, a tile and a text entry, which a press alone acts on,
-    /// and the row menu's box and what is outside it, where a press does
-    /// all there is to do.
+    /// the row menu's box and what is outside it, where a press does all
+    /// there is to do, and a splitter, which a double click collapses.
     pub fn is_button(self) -> bool {
         !matches!(
             self,
@@ -253,6 +299,7 @@ impl Target {
                 | Target::Entry { .. }
                 | Target::Menu
                 | Target::OutsideMenu
+                | Target::Splitter(_)
         )
     }
 
@@ -401,6 +448,36 @@ pub enum RasterKey {
     /// every platform alike. Never sent while an input method composes.
     /// Any other command gives nothing.
     StandardButton(StandardCommand),
+    /// F6 (MUI-070 LR-18): the focus to the next layout region that has a
+    /// focus zone, the footer last, wrapping around; a region collapsed
+    /// into the region bar without one is shown read-only. Nothing on a
+    /// screen without regions. A focus move only (LR-22): the platform
+    /// never sends it on auto-repeat or while an input method composes.
+    NextRegion,
+    /// Shift+F6: as [`Self::NextRegion`], to the previous region.
+    PreviousRegion,
+    /// A move of a splitter (MUI-070 LR-26 to LR-30): see [`SplitMove`].
+    Split(SplitMove),
+}
+
+/// A move of a splitter between a sidebar and `Main` (MUI-070 §6). More
+/// variants may come: match with a wildcard arm.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitMove {
+    /// The pointer, its button held since a press on a splitter
+    /// ([`Target::Splitter`]), is at canvas column `x`: the splitter
+    /// follows it, as renderer state, and nothing reaches the host (LR-26).
+    Drag(i32),
+    /// The button went up at canvas column `x`: the drag ends, and its
+    /// intent is given once, if the splitter moved (LR-27).
+    Drop(i32),
+    /// Assistive technology's `SetValue` on the splitter of `region`: its
+    /// width in logical pixels, clamped to the splitter's bounds.
+    Set { region: usize, pixels: u16 },
+    /// Assistive technology's `Increment` (`larger`) or `Decrement` on the
+    /// splitter of `region`: [`crate::SPLIT_STEP`] logical pixels.
+    Step { region: usize, larger: bool },
 }
 
 /// What a key gave. More variants may come: match with a wildcard arm.
@@ -433,6 +510,12 @@ pub enum RasterOutcome {
     /// and decides; it confirms a destructive one on a screen of its own
     /// (IA-04). An action.
     Command(CommandIntent),
+    /// The width the person gave a layout region by a move of its splitter,
+    /// or its collapse (MUI-070 LR-27, LR-31), checked against the document
+    /// shown with `Document::check_split_intent`. The host keeps it and gives
+    /// it back as a `SplitHint`. A navigation: it changes no decision and is
+    /// never held.
+    Split(SplitIntent),
 }
 
 /// What a draw laid out: scroll bounds, in pixels. No document text.
@@ -465,6 +548,12 @@ pub(crate) enum Zone {
     Choices,
     Back,
     Ok,
+    /// The splitter of a layout region, as an index of the document's
+    /// regions (MUI-070 LR-30).
+    Splitter(usize),
+    /// A layout region shown read-only, as an index of the document's
+    /// regions: nothing has the focus (MUI-070 LR-18).
+    Region(usize),
 }
 
 /// An enabled text entry the focus can rest on (MUI-048).
@@ -757,6 +846,8 @@ pub struct RasterController {
     /// The platform whose keys [`RasterKey::Shortcut`] is routed with: the
     /// renderer's, recorded by each frame laid out (MUI-068 SC-05, MK-12).
     platform: KeyPlatform,
+    /// The layout regions' focus memory, splits and panes (MUI-070).
+    regions: RegionState,
 }
 
 /// Whether Enter or OK in `zone` acts on the list's cursor `cursor`, a
@@ -775,7 +866,7 @@ pub(crate) fn picks_cursor(document: &Document, zone: Zone, cursor: &str, moved:
         && match zone {
             Zone::Choices => true,
             Zone::Ok | Zone::Entry(_) => !document.is_action(cursor),
-            Zone::Back | Zone::Collection(_) => false,
+            Zone::Back | Zone::Collection(_) | Zone::Splitter(_) | Zone::Region(_) => false,
         }
 }
 
@@ -882,28 +973,31 @@ impl RasterController {
         self.sync_index(document);
         self.follow_menu(document);
         let screen = document.choice_screen();
-        if screen == self.screen {
-            return;
+        if screen != self.screen {
+            let before = self.focused_choice().map(str::to_owned);
+            let kept = before.as_deref().and_then(|id| {
+                screen
+                    .choices
+                    .iter()
+                    .position(|choice| choice.id == id && choice.enabled)
+            });
+            self.selected = kept.or_else(|| first_enabled(&screen));
+            // The revision, not the person, put the cursor on another
+            // choice: Enter or OK confirms it before acting on it (KG-08d).
+            // A cursor kept by ID, even one moved to another row, is the
+            // person's.
+            let after = self
+                .selected
+                .and_then(|index| screen.choices.get(index))
+                .map(|choice| choice.id.as_str());
+            if after != before.as_deref() {
+                self.cursor_moved = after.is_some();
+            }
+            self.screen = screen;
         }
-        let before = self.focused_choice().map(str::to_owned);
-        let kept = before.as_deref().and_then(|id| {
-            screen
-                .choices
-                .iter()
-                .position(|choice| choice.id == id && choice.enabled)
-        });
-        self.selected = kept.or_else(|| first_enabled(&screen));
-        // The revision, not the person, put the cursor on another choice:
-        // Enter or OK confirms it before acting on it (KG-08d). A cursor
-        // kept by ID, even one moved to another row, is the person's.
-        let after = self
-            .selected
-            .and_then(|index| screen.choices.get(index))
-            .map(|choice| choice.id.as_str());
-        if after != before.as_deref() {
-            self.cursor_moved = after.is_some();
-        }
-        self.screen = screen;
+        // The regions, their splits and the region shown read-only
+        // (MUI-070 LR-18, LR-28).
+        self.follow_regions(document);
     }
 
     fn focused_item_owned(&self) -> Option<(String, String)> {
@@ -1056,6 +1150,7 @@ impl RasterController {
             Zone::Choices => true,
             Zone::Back => self.back,
             Zone::Ok => self.ok,
+            Zone::Splitter(region) | Zone::Region(region) => self.regions.has(region),
         }
     }
 
@@ -1141,6 +1236,9 @@ impl RasterController {
     /// Cancel and Interrupt.
     fn holds(&self, key: &RasterKey) -> bool {
         match key {
+            // A splitter's moves change no decision (MUI-070 LR-27).
+            RasterKey::Activate if matches!(self.zone, Zone::Splitter(_)) => false,
+            RasterKey::Press(Target::Splitter(_) | Target::Region(_)) => false,
             RasterKey::Activate
             | RasterKey::Shortcut(_)
             | RasterKey::Standard(_)
@@ -1163,8 +1261,9 @@ impl RasterController {
 
     /// The focused target, as drawn: the selected choice in the list zone,
     /// the focused row or selected tile of a tree, table or tiles, a text
-    /// entry with the caret of the document last followed, else OK or
-    /// Back. A row and a button of the same choice are the same focus.
+    /// entry with the caret of the document last followed, OK or Back, or a
+    /// splitter; `None` while a layout region is shown read-only. A row and
+    /// a button of the same choice are the same focus.
     pub fn focus(&self) -> Option<Target> {
         match self.zone {
             Zone::Collection(collection) => self
@@ -1177,6 +1276,9 @@ impl RasterController {
             Zone::Choices => self.selected.map(Target::Row),
             Zone::Back => Some(Target::Back),
             Zone::Ok => Some(Target::Ok),
+            Zone::Splitter(region) => Some(Target::Splitter(region)),
+            // Shown read-only: nothing has the focus (MUI-070 LR-18).
+            Zone::Region(_) => None,
         }
     }
 
@@ -1290,6 +1392,8 @@ impl RasterController {
     fn activate(&mut self, document: &Document) -> RasterOutcome {
         match self.zone {
             Zone::Back => RasterOutcome::Cancel,
+            // Keys of their own (MUI-070 LR-18, LR-30).
+            Zone::Splitter(_) | Zone::Region(_) => RasterOutcome::Continue,
             Zone::Collection(c) => {
                 if !self.in_view {
                     // Not drawn in view: show it first.
@@ -1374,8 +1478,13 @@ impl RasterController {
             Target::Ok if self.ok => self.zone = Zone::Ok,
             Target::Back if self.back => self.zone = Zone::Back,
             Target::Ok | Target::Back => return None,
-            // Only an open menu has these.
-            Target::Menu | Target::MenuItem(_) | Target::OutsideMenu => return None,
+            // Only an open menu has these; the regions' own are handled
+            // before (MUI-070).
+            Target::Menu
+            | Target::MenuItem(_)
+            | Target::OutsideMenu
+            | Target::Splitter(_)
+            | Target::Region(_) => return None,
             Target::Entry { entry, caret } => {
                 let at = self.entries.iter().position(|focus| focus.index == entry)?;
                 self.zone = Zone::Entry(at);
@@ -1545,7 +1654,9 @@ impl RasterController {
                 None => ShortcutFocus::Elsewhere,
             },
             Zone::Entry(_) => ShortcutFocus::Entry,
-            Zone::Choices | Zone::Back | Zone::Ok => ShortcutFocus::Elsewhere,
+            Zone::Choices | Zone::Back | Zone::Ok | Zone::Splitter(_) | Zone::Region(_) => {
+                ShortcutFocus::Elsewhere
+            }
         }
     }
 
@@ -1757,6 +1868,11 @@ impl RasterController {
     }
 
     fn handle_key(&mut self, document: &Document, key: RasterKey) -> RasterOutcome {
+        // F6, Tab across regions, a splitter, a region shown read-only and
+        // the region bar (MUI-070).
+        if let Some(outcome) = self.region_key(document, &key) {
+            return outcome;
+        }
         // A cursor to move, or one the first step puts on an enabled choice
         // when no choice has the focus.
         let has_focus = self.selected.is_some() || first_enabled(&self.screen).is_some();
@@ -1849,7 +1965,7 @@ impl Controller for RasterController {
 
     fn new(document: &Document) -> Self {
         let screen = document.choice_screen();
-        let selected = first_enabled(&screen);
+        let mut selected = first_enabled(&screen);
         let (ok, back) = chrome(document);
         let collections: Vec<Collection> = collections(document)
             .into_iter()
@@ -1865,13 +1981,31 @@ impl Controller for RasterController {
         // content, else in the first text entry, as in the text console.
         // The screen still opens at the top: the focus is scrolled into
         // view only once a key moves it or acts on it.
-        let zone = if !collections.is_empty() {
+        let mut zone = if !collections.is_empty() {
             Zone::Collection(0)
         } else if !entries.is_empty() {
             Zone::Entry(0)
         } else {
             Zone::Choices
         };
+        // On a screen with regions, in `Main`'s first zone, not in the
+        // region that comes first, such as a path bar (MUI-070 LR-17).
+        if let Some(first) = document.first_focus() {
+            let collection = collections.iter().position(|c| c.widget() == first);
+            let entry = entries.iter().position(|entry| entry.id == first);
+            let choice = screen
+                .choices
+                .iter()
+                .position(|choice| choice.id == first && choice.enabled);
+            if let Some(index) = collection {
+                zone = Zone::Collection(index);
+            } else if let Some(at) = entry {
+                zone = Zone::Entry(at);
+            } else if let Some(index) = choice {
+                zone = Zone::Choices;
+                selected = Some(index);
+            }
+        }
         let mut controller = Self {
             screen,
             selected,
@@ -1901,6 +2035,7 @@ impl Controller for RasterController {
             drawn: false,
             drawn_on: None,
             platform: KeyPlatform::default(),
+            regions: RegionState::new(document),
         };
         controller.sync_index(document);
         controller
@@ -1971,6 +2106,8 @@ impl Controller for RasterController {
             // earlier ones (MUI-048): typing fast before the next frame is
             // shown must not be refused as an unseen focus.
             RasterOutcome::Entry(_) => KeyKind::Navigation,
+            // A split changes no decision (MUI-070 LR-27).
+            RasterOutcome::Split(_) => KeyKind::Navigation,
             RasterOutcome::Intent(intent) => match intent.action {
                 ItemAction::Select(_) | ItemAction::Need { .. } => KeyKind::Navigation,
                 _ => KeyKind::Action,
@@ -2039,6 +2176,9 @@ impl Controller for RasterController {
         };
         self.screen = screen;
         self.selected = selected;
+        // Into another layout region: shown before a key acts there
+        // (MUI-070 LR-20).
+        self.choice_moved_region(document, before.as_deref());
         let after = self.focused_choice();
         let moved = match cause {
             FocusCause::Person => false,
@@ -2310,8 +2450,9 @@ impl Targets {
     /// `A-Z a-z 0-9 - _ ~`, including `.` and `/`, so that the reserved
     /// `manyui.ok` and `manyui.back` never collide with a choice. A row or
     /// tile is written `<widget>/<item>`, an expander `<widget>/<item>/+`,
-    /// a text entry's box by its widget ID. No label and no value is
-    /// written.
+    /// a text entry's box by its widget ID, a splitter
+    /// `manyui.splitter/<region>` and a region bar's button
+    /// `manyui.region/<region>`. No label and no value is written.
     pub fn log_line(&self) -> String {
         let mut line = format!("manyui-targets screen={}", encode(&self.screen));
         for entry in &self.entries {
@@ -2325,6 +2466,8 @@ impl Targets {
                 Target::Menu => "manyui.menu".to_owned(),
                 Target::MenuItem(index) => format!("manyui.menu/{index}"),
                 Target::OutsideMenu => "manyui.outside-menu".to_owned(),
+                Target::Splitter(_) => format!("manyui.splitter/{}", encode(&entry.id)),
+                Target::Region(_) => format!("manyui.region/{}", encode(&entry.id)),
             };
             let r = entry.rect;
             line.push_str(&format!(" {id}@{},{},{},{}", r.x, r.y, r.width, r.height));

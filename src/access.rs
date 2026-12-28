@@ -47,6 +47,24 @@
 //! When the menu closes, the focus is the row's again (CM-12). A frame
 //! that says why a revision closed a menu holds a [`Role::Status`] with
 //! that text (CM-13), once.
+//!
+//! # Layout regions (MUI-070 §7)
+//!
+//! A region's group is a landmark named by its label, never with a role
+//! description, which the AT-SPI bridge would turn into `Extended` and so
+//! hide the landmark (LR-33, LR-34a): [`Role::Toolbar`],
+//! [`Role::Navigation`], [`Role::Main`] and [`Role::Complementary`] for
+//! `Aside`. Its bounds are its pane, and a region collapsed into the region
+//! bar is `offscreen`, as everything in it. The footer's widgets are held
+//! by a [`Role::Group`] named by `Labels::status`: a labelled group, not a
+//! landmark and not a live region. Each splitter drawn is a
+//! [`Role::Splitter`] named by its region's label, with the region's width,
+//! least and greatest width in logical pixels ([`AccessNode::value_range`]),
+//! that takes the focus and `SetValue`, `Increment` and `Decrement`
+//! ([`Actions::adjust`], LR-30). The region bar is a [`Role::Group`] named
+//! by `Labels::regions`, holding a [`Role::Button`] per collapsed region
+//! ([`crate::Target::Region`]). While a region is shown read-only, its
+//! landmark has the focus (LR-18).
 
 use manyui_core::{
     elapsed_text_with, escape_untrusted, filter_text_with, link_text, pager_text, progress_amount,
@@ -57,6 +75,7 @@ use manyui_core::{
 use crate::controller::{collections, picks_cursor, text_entries, Target, Zone};
 use crate::layout::{Plan, PlanBox, PlanTarget};
 use crate::menu::MenuPlan;
+use crate::regions::{self, SPLIT_STEP};
 use crate::RasterPage;
 
 /// What a node is.
@@ -121,6 +140,33 @@ pub enum Role {
     /// A notice said once, without moving the focus, such as why a
     /// revision closed the row menu (CM-13): a polite live region.
     Status,
+    /// The `Toolbar` region (MUI-070 §3): AccessKit's `Toolbar`, AT-SPI's
+    /// ToolBar. Named by its label; its keys are the gate's, not a
+    /// toolbar's arrow keys (LR-33).
+    Toolbar,
+    /// The `Navigation` region: a landmark named by its label.
+    Navigation,
+    /// The `Main` region: a landmark named by its label.
+    Main,
+    /// The `Aside` region: a complementary landmark named by its label.
+    Complementary,
+    /// The splitter between a sidebar and `Main` (MUI-070 LR-30): named by
+    /// the sidebar's label, its value the sidebar's width in logical pixels
+    /// ([`AccessNode::value_range`]). It takes the focus
+    /// ([`crate::Target::Splitter`]) and an adjustment
+    /// ([`crate::SplitMove`]); it is not a Tab stop.
+    Splitter,
+}
+
+/// A value within bounds, moved by steps: a splitter's width in logical
+/// pixels (MUI-070 LR-30).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ValueRange {
+    pub value: u16,
+    pub min: u16,
+    pub max: u16,
+    /// How far `Increment` and `Decrement` move it.
+    pub step: u16,
 }
 
 /// A rectangle on the canvas, in pixels. It may lie outside the canvas, or
@@ -143,6 +189,9 @@ pub struct Actions {
     pub click: bool,
     /// The tree row can be expanded or collapsed through its expander.
     pub toggle: bool,
+    /// The value can be set, incremented and decremented: a splitter
+    /// ([`crate::SplitMove::Set`], [`crate::SplitMove::Step`]).
+    pub adjust: bool,
 }
 
 /// One node of the tree.
@@ -151,10 +200,12 @@ pub struct AccessNode {
     /// Stable across frames for the same widget, item or choice: `window`,
     /// `title`, `product`, `widget:<id>`, `choice:<id>`, `manyui.ok`,
     /// `manyui.back`, `item:<widget>/<item>`, `header:<widget>`,
-    /// `header:<widget>/<column>`, `cell:<widget>/<item>/<column>`, and
-    /// for the row menu `menu`, `menuitem:<widget>/<command>` (a standard
+    /// `header:<widget>/<column>`, `cell:<widget>/<item>/<column>`, for
+    /// the row menu `menu`, `menuitem:<widget>/<command>` (a standard
     /// command as `manyui.copy`, `manyui.cut`, `manyui.paste`) and
-    /// `menu.closed`. IDs are the document's, public.
+    /// `menu.closed`, and on a screen with layout regions `footer`,
+    /// `splitter:<region>`, `regions` (the region bar) and
+    /// `region:<region>` (its buttons). IDs are the document's, public.
     pub key: String,
     pub role: Role,
     /// What the node is called: its text, label or cells.
@@ -200,6 +251,8 @@ pub struct AccessNode {
     /// A menu item's shortcut as the menu draws it (MUI-068 MK-21), such
     /// as `F2` or `Ctrl+Ins`: one the platform receives, else none.
     pub keyboard_shortcut: Option<String>,
+    /// A splitter's width and bounds (MUI-070 LR-30).
+    pub value_range: Option<ValueRange>,
     pub actions: Actions,
     /// Indices of the children, in reading order.
     pub children: Vec<usize>,
@@ -229,10 +282,12 @@ impl AccessNode {
             caret: None,
             target: None,
             keyboard_shortcut: None,
+            value_range: None,
             actions: Actions {
                 focus: false,
                 click: false,
                 toggle: false,
+                adjust: false,
             },
             children: Vec::new(),
         }
@@ -347,8 +402,23 @@ pub(crate) fn build(frame: &Frame<'_>) -> AccessTree {
     );
     top.push(title);
     top.extend(builder.widget(document.root()));
-    for widget in document.footer() {
-        top.extend(builder.widget(widget));
+    // The splitters and the region bar of a screen with layout regions.
+    top.extend(builder.splitters());
+    top.extend(builder.region_bar());
+    let footer: Vec<usize> = document
+        .footer()
+        .iter()
+        .flat_map(|widget| builder.widget(widget))
+        .collect();
+    if document.regions().is_empty() || footer.is_empty() {
+        top.extend(footer);
+    } else {
+        // A labelled group, not a landmark nor a live region (LR-34a).
+        let placed = builder.placed("manyui.footer");
+        let name = frame.labels.status.to_owned();
+        let group = builder.push(AccessNode::new("footer".into(), Role::Group, name), placed);
+        builder.nodes[group].children = footer;
+        top.push(group);
     }
     // Buttons drawn for choices, OK and Back, after the body.
     top.extend(builder.buttons());
@@ -359,6 +429,7 @@ pub(crate) fn build(frame: &Frame<'_>) -> AccessTree {
                 focus: false,
                 click: false,
                 toggle: false,
+                adjust: false,
             };
         }
         builder.menu(menu)
@@ -388,6 +459,18 @@ pub(crate) fn build(frame: &Frame<'_>) -> AccessTree {
     }
 }
 
+/// The role of the group `id`: a landmark for a layout region (MUI-070
+/// §3), a group otherwise.
+fn group_role(frame: &Frame<'_>, id: &str) -> Role {
+    match frame.document.region(id) {
+        Some(manyui_core::RegionRole::Toolbar) => Role::Toolbar,
+        Some(manyui_core::RegionRole::Navigation) => Role::Navigation,
+        Some(manyui_core::RegionRole::Main) => Role::Main,
+        Some(manyui_core::RegionRole::Aside) => Role::Complementary,
+        _ => Role::Group,
+    }
+}
+
 /// A rectangle laid out on the canvas.
 fn rect((x, y, width, height): (i32, i32, i32, i32)) -> AccessRect {
     AccessRect {
@@ -414,16 +497,19 @@ struct TreeBuilder<'f, 'a> {
 }
 
 impl TreeBuilder<'_, '_> {
-    /// The canvas rectangle of a box or target laid out at `rect`.
-    fn on_canvas(&self, rect: (i32, i32, i32, i32), content: bool) -> (AccessRect, bool) {
+    /// The canvas rectangle of a box or target laid out at `rect`, in the
+    /// scrolling area `pane` when `content`.
+    fn on_canvas(
+        &self,
+        rect: (i32, i32, i32, i32),
+        (content, pane): (bool, usize),
+    ) -> (AccessRect, bool) {
         let plan = self.frame.plan;
         let (x, y, w, h) = rect;
-        let y = if content {
-            y + plan.area.0 - self.frame.page.offset as i32
-        } else {
-            y
-        };
-        let offscreen = content && (y + h <= plan.area.0 || y >= plan.area.1);
+        let view = plan.view(pane, self.frame.page.offset);
+        let y = if content { y + view.dy } else { y };
+        let outside = y + h <= view.top || y >= view.bottom || x + w <= view.x0 || x >= view.x1;
+        let offscreen = content && outside;
         (
             AccessRect {
                 x,
@@ -442,7 +528,7 @@ impl TreeBuilder<'_, '_> {
             .iter()
             .rev()
             .find(|placed: &&PlanBox| placed.id == id)
-            .map(|placed| self.on_canvas(placed.rect, placed.content))
+            .map(|placed| self.on_canvas(placed.rect, (placed.content, placed.pane)))
     }
 
     fn target_rect(&self, target: Target) -> Option<(AccessRect, bool)> {
@@ -451,7 +537,7 @@ impl TreeBuilder<'_, '_> {
             .targets
             .iter()
             .find(|placed: &&PlanTarget| placed.target == target)
-            .map(|placed| self.on_canvas(placed.rect, placed.content))
+            .map(|placed| self.on_canvas(placed.rect, (placed.content, placed.pane)))
     }
 
     fn push(&mut self, mut node: AccessNode, placed: Option<(AccessRect, bool)>) -> usize {
@@ -487,8 +573,9 @@ impl TreeBuilder<'_, '_> {
                     return kids;
                 }
                 let placed = self.placed(id);
+                let role = group_role(self.frame, id);
                 let group = self.push(
-                    AccessNode::new(format!("widget:{id}"), Role::Group, label.clone()),
+                    AccessNode::new(format!("widget:{id}"), role, label.clone()),
                     placed,
                 );
                 self.nodes[group].children = kids;
@@ -978,6 +1065,72 @@ impl TreeBuilder<'_, '_> {
         list
     }
 
+    /// Each splitter the frame drew (MUI-070 LR-30): named by its region's
+    /// label, with its width and bounds in logical pixels.
+    fn splitters(&mut self) -> Vec<usize> {
+        let frame = self.frame;
+        let Some(drawn) = &frame.plan.regions else {
+            return Vec::new();
+        };
+        let ordered = regions::ordered(frame.document);
+        let mut out = Vec::new();
+        for splitter in &drawn.splitters {
+            let Some(region) = ordered.get(splitter.region) else {
+                continue;
+            };
+            let mut node = AccessNode::new(
+                format!("splitter:{}", region.id),
+                Role::Splitter,
+                region.label.to_owned(),
+            );
+            node.bounds = Some(rect(splitter.rect));
+            node.value_range = Some(ValueRange {
+                value: splitter.pixels,
+                min: splitter.least,
+                max: splitter.most.max(splitter.least),
+                step: SPLIT_STEP,
+            });
+            node.target = Some(Target::Splitter(splitter.region));
+            node.actions.focus = true;
+            node.actions.adjust = true;
+            out.push(self.nodes.len());
+            self.nodes.push(node);
+        }
+        out
+    }
+
+    /// The region bar (MUI-070 LR-12): a group named by `Labels::regions`
+    /// holding a button per collapsed region, which shows it.
+    fn region_bar(&mut self) -> Option<usize> {
+        let frame = self.frame;
+        let drawn = frame.plan.regions.as_ref()?;
+        let bar = drawn.bar_rect?;
+        let ordered = regions::ordered(frame.document);
+        let name = frame.labels.regions.to_owned();
+        let mut group = AccessNode::new("regions".into(), Role::Group, name);
+        group.bounds = Some(rect(bar));
+        let index = self.nodes.len();
+        self.nodes.push(group);
+        let mut children = Vec::new();
+        for &(region, drawn_at) in &drawn.bar {
+            let Some(shown) = ordered.get(region) else {
+                continue;
+            };
+            let mut node = AccessNode::new(
+                format!("region:{}", shown.id),
+                Role::Button,
+                shown.label.to_owned(),
+            );
+            node.bounds = Some(rect(drawn_at));
+            node.target = Some(Target::Region(region));
+            node.actions.click = true;
+            children.push(self.nodes.len());
+            self.nodes.push(node);
+        }
+        self.nodes[index].children = children;
+        Some(index)
+    }
+
     /// The nodes of an open row menu: the menu's index, and the index of
     /// the focused node, its focused entry, else the menu.
     fn menu(&mut self, menu: &MenuPlan) -> (usize, usize) {
@@ -1010,8 +1163,17 @@ impl TreeBuilder<'_, '_> {
         (index, focus)
     }
 
-    /// The node of the controller's focus.
+    /// The node of the controller's focus: while a region is shown
+    /// read-only, its landmark (MUI-070 LR-18).
     fn focus_index(&self) -> usize {
+        if let Zone::Region(index) = self.frame.zone {
+            let shown = regions::ordered(self.frame.document)
+                .get(index)
+                .map(|region| format!("widget:{}", region.id));
+            return shown
+                .and_then(|key| self.nodes.iter().position(|node| node.key == key))
+                .unwrap_or(0);
+        }
         let Some(focus) = self.frame.focus else {
             return 0;
         };

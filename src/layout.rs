@@ -29,10 +29,14 @@
 //! starts on the side of its own direction.
 //!
 //! Trees, tables and tiles are laid out in `collections`, text entries
-//! in `text_entry`.
+//! in `text_entry`, and layout regions side by side or one at a time in
+//! `panes` (MUI-070): a document without regions is laid out as before,
+//! in one scrolling content area, and so is a document with regions drawn
+//! stacked (LR-14).
 
 mod collections;
 pub(crate) mod instruments;
+mod panes;
 pub(crate) mod text_entry;
 
 use std::borrow::Cow;
@@ -47,6 +51,7 @@ use manyui_core::{
 use crate::controller::{picks_cursor, EntryHit, EntryScroll, Target, Zone};
 use crate::font::Weight;
 use crate::logo::Logo;
+use crate::regions::{self, Arrangement, Drawn, Row};
 use crate::style::{Rgb, Scheme};
 use crate::text::{Line, LineMetrics, MissingGlyphs, TextEngine, TextIssue};
 use crate::DrawError;
@@ -316,6 +321,9 @@ pub(crate) struct Focus<'a> {
     pub entry: Option<&'a str>,
     pub scrolls: &'a [EntryScroll],
     pub cursor_moved: bool,
+    /// On a screen with layout regions (MUI-070), how this frame arranges
+    /// them and whose title it marks; `None` draws them stacked, unmarked.
+    pub regions: Option<&'a regions::Frame>,
 }
 
 impl<'a> From<Option<&'a str>> for Focus<'a> {
@@ -327,6 +335,7 @@ impl<'a> From<Option<&'a str>> for Focus<'a> {
             entry: None,
             scrolls: &[],
             cursor_moved: false,
+            regions: None,
         }
     }
 }
@@ -344,17 +353,22 @@ pub(crate) struct PlanTarget {
     pub rect: (i32, i32, i32, i32),
     /// In the scrolling content.
     pub content: bool,
+    /// The scrolling area it is in, when `content`: 0 for the one with the
+    /// focus, `i` for [`Plan::panes`]`[i - 1]` (MUI-070).
+    pub pane: usize,
 }
 
 /// Where a widget, the title or the product name was laid out, for the
-/// accessibility tree: the widget's ID, or `manyui.title` and
-/// `manyui.product`.
+/// accessibility tree: the widget's ID, or `manyui.title`,
+/// `manyui.product` and `manyui.footer`.
 #[derive(Clone, Debug)]
 pub(crate) struct PlanBox {
     pub id: String,
     pub rect: (i32, i32, i32, i32),
     /// In the scrolling content.
     pub content: bool,
+    /// The scrolling area it is in, when `content`, as for a target.
+    pub pane: usize,
 }
 
 /// Where a drawing area's strokes go, inside its frame, in content
@@ -364,17 +378,62 @@ pub(crate) struct PlanDrawing {
     /// The widget's ID: public.
     pub id: String,
     pub rect: (i32, i32, i32, i32),
+    /// The scrolling area it is in, as for a target.
+    pub pane: usize,
+}
+
+/// A scrolling area of its own, beside the one with the focus: a layout
+/// region drawn side by side, or `Toolbar` above the others (MUI-070).
+#[derive(Clone, Debug)]
+pub(crate) struct Pane {
+    pub ops: Vec<Op>,
+    /// On the canvas: left, top, right, bottom.
+    pub rect: (i32, i32, i32, i32),
+    pub content_height: i32,
+    /// Its column: left edge and width.
+    pub column: (i32, i32),
+    /// The region it draws, as an index of `regions::ordered`.
+    pub region: usize,
+    /// Its scroll offset, chosen once it is laid out.
+    pub offset: u32,
+}
+
+/// Where a scrolling area is on the canvas, and how far its content moves
+/// down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct View {
+    pub x0: i32,
+    pub x1: i32,
+    pub top: i32,
+    pub bottom: i32,
+    pub dy: i32,
 }
 
 /// A laid-out document.
 pub(crate) struct Plan {
     /// Header, buttons and footer, in canvas coordinates.
     pub fixed: Vec<Op>,
-    /// The scrolling content, from 0 at the top of the content.
+    /// The scrolling content, from 0 at the top of the content: the area
+    /// with the focus, or, on a screen with layout regions drawn side by
+    /// side or one at a time, the region with the focus, else `Main`.
     pub content: Vec<Op>,
     /// Canvas rows of the content area: `top..bottom`.
     pub area: (i32, i32),
+    /// Canvas columns of the content area: `left..right`, the whole width
+    /// unless regions stand side by side.
+    pub area_x: (i32, i32),
     pub content_height: i32,
+    /// The other scrolling areas: the regions drawn beside the one with
+    /// the focus, and `Toolbar` (MUI-070). Empty otherwise.
+    pub panes: Vec<Pane>,
+    /// The scroll the controller's offset is: the region of the content
+    /// area, as an index of `regions::ordered`, or the number of regions
+    /// for the body drawn whole (0 on a screen without regions).
+    pub pane_key: usize,
+    /// The area holding [`Self::cursor_row`], as [`PlanTarget::pane`].
+    pub cursor_pane: usize,
+    /// What this frame drew of the layout regions; `None` without them.
+    pub regions: Option<Drawn>,
     /// The focused list row, in content coordinates: `top..bottom`.
     pub focus: Option<(i32, i32)>,
     /// The focused tree or table row or selected tile, while its zone has
@@ -425,6 +484,29 @@ pub(crate) struct Plan {
     pub hidden: Vec<usize>,
 }
 
+impl Plan {
+    /// Where area `pane` is on the canvas, as [`PlanTarget::pane`] names
+    /// it, with the content area scrolled to `offset`.
+    pub(crate) fn view(&self, pane: usize, offset: u32) -> View {
+        match pane.checked_sub(1).and_then(|index| self.panes.get(index)) {
+            Some(other) => View {
+                x0: other.rect.0,
+                x1: other.rect.2,
+                top: other.rect.1,
+                bottom: other.rect.3,
+                dy: other.rect.1 - other.offset as i32,
+            },
+            None => View {
+                x0: self.area_x.0,
+                x1: self.area_x.1,
+                top: self.area.0,
+                bottom: self.area.1,
+                dy: self.area.0 - offset as i32,
+            },
+        }
+    }
+}
+
 /// One field of host text as it is drawn (MUI-057): checked while the
 /// renderer refuses missing glyphs, so that a refusal gives the offset in
 /// the field itself, then prepared as the text renderers prepare it, its
@@ -464,6 +546,12 @@ pub(crate) fn text_error(issue: TextIssue) -> DrawError {
 /// trailing choices, each marked as an action (MUI-051). An option is
 /// never a button. `fitting_buttons` then checks that they are short.
 pub(crate) fn buttons(document: &Document) -> Vec<String> {
+    // On a screen with layout regions, every choice is a row of its
+    // region: a button at the bottom would act on a region the frame may
+    // have collapsed (MUI-070 LR-10a).
+    if !document.regions().is_empty() {
+        return Vec::new();
+    }
     fn walk<'a>(widget: &'a Widget, out: &mut Vec<Option<&'a Choice>>) {
         match widget {
             Widget::Group {
@@ -617,6 +705,12 @@ struct Builder<'a, 'l> {
     scrolls: &'a [EntryScroll],
     entry_scrolls: Vec<EntryScroll>,
     entry_hits: Vec<EntryHit>,
+    /// The scrolling area being laid out, as [`PlanTarget::pane`].
+    pane: usize,
+    /// The area holding the list's cursor row.
+    cursor_pane: usize,
+    /// The region whose title is marked, by group ID (MUI-070 LR-25).
+    marked: Option<String>,
     #[cfg(test)]
     secrets: Vec<(bool, i32, i32, i32, i32)>,
     #[cfg(test)]
@@ -806,6 +900,7 @@ impl Builder<'_, '_> {
                 id: widget.id().to_owned(),
                 rect: (self.x, top, self.w, (self.y - top).max(0)),
                 content: !self.in_footer,
+                pane: self.pane,
             });
         }
         Ok(())
@@ -816,11 +911,18 @@ impl Builder<'_, '_> {
         let literal = self.literal(widget);
         match widget {
             Widget::Group {
-                label, children, ..
+                id,
+                label,
+                children,
             } => {
                 if !label.is_empty() {
                     let label = self.field(label, literal)?;
-                    self.text_block(&label, Weight::Bold, self.m.heading, s.text)?;
+                    if self.marked.as_deref() == Some(id.as_str()) {
+                        // The region that holds the focus (MUI-070 LR-25).
+                        self.region_title(&label, true)?;
+                    } else {
+                        self.text_block(&label, Weight::Bold, self.m.heading, s.text)?;
+                    }
                 }
                 for child in children {
                     self.widget(child)?;
@@ -1158,6 +1260,7 @@ impl Builder<'_, '_> {
         };
         if selected {
             self.cursor_row = Some((self.y, self.y + height));
+            self.cursor_pane = self.pane;
         }
         let index = self.choice_ids.iter().position(|id| *id == choice.id);
         if let Some(index) = index.filter(|_| choice.enabled) {
@@ -1167,6 +1270,7 @@ impl Builder<'_, '_> {
                 widget: String::new(),
                 rect: (self.x, self.y, self.w, height),
                 content: true,
+                pane: self.pane,
             });
         }
         // Keep the ring outside the row inside the column.
@@ -1325,6 +1429,7 @@ impl Builder<'_, '_> {
         self.drawings.push(PlanDrawing {
             id: id.to_owned(),
             rect: inner,
+            pane: self.pane,
         });
         self.y += h + m.unit;
         Ok(())
@@ -1454,15 +1559,68 @@ pub(crate) fn tiles_size(m: &Metrics, width: u32, height: u32) -> Result<(i32, i
 
 /// Lay `document` out for a `width` × `height` canvas. `slots` gives the
 /// room of each slot's private content; without it, a slot is refused.
+///
+/// On a screen with layout regions arranged side by side or one at a time
+/// (MUI-070), the regions are laid out in panes; where that cannot be
+/// drawn (a region bar wider than the column, a toolbar holding the focus
+/// and taller than a third of the canvas), they are drawn stacked, as
+/// groups are (LR-14). A toolbar taller than that which does not hold the
+/// focus is collapsed into the region bar first (LR-11).
 pub(crate) fn plan<'f>(
     engine: &mut TextEngine,
     look: &Look,
     labels: &Labels<'_>,
     (document, slots): (&Document, &[SlotSize]),
     focus: impl Into<Focus<'f>>,
-    (width, height): (u32, u32),
+    size: (u32, u32),
 ) -> Result<Plan, DrawError> {
     let focus = focus.into();
+    let row = focus.regions.and_then(|frame| match &frame.arrangement {
+        Arrangement::Arranged(row) => Some(row.clone()),
+        Arrangement::Stacked => None,
+    });
+    if let Some(row) = row {
+        let input = (document, slots);
+        match lay_out_plan(engine, look, labels, input, &focus, size, Some(&row))? {
+            Laid::Plan(plan) => return Ok(*plan),
+            Laid::Stacked => {}
+            Laid::WithoutToolbar => {
+                let row = row.without_toolbar();
+                let laid = lay_out_plan(engine, look, labels, input, &focus, size, Some(&row))?;
+                if let Laid::Plan(plan) = laid {
+                    return Ok(*plan);
+                }
+            }
+        }
+    }
+    match lay_out_plan(engine, look, labels, (document, slots), &focus, size, None)? {
+        Laid::Plan(plan) => Ok(*plan),
+        // Never given for the stacked arrangement.
+        Laid::Stacked | Laid::WithoutToolbar => Err(DrawError::TooSmall),
+    }
+}
+
+/// What an arrangement gave.
+enum Laid {
+    Plan(Box<Plan>),
+    /// The regions cannot be drawn so: draw them stacked.
+    Stacked,
+    /// `Toolbar` takes more than a third of the height without holding the
+    /// focus: collapse it into the region bar (LR-11).
+    WithoutToolbar,
+}
+
+/// Lay `document` out for a `width` × `height` canvas, its regions in
+/// `row` when they are arranged, else stacked or as plain groups.
+fn lay_out_plan(
+    engine: &mut TextEngine,
+    look: &Look,
+    labels: &Labels<'_>,
+    (document, slots): (&Document, &[SlotSize]),
+    focus: &Focus<'_>,
+    (width, height): (u32, u32),
+    row: Option<&Row>,
+) -> Result<Laid, DrawError> {
     // The screen's direction and language (UT-03, UT-04), and the host's
     // labels prepared once, each as a field.
     engine.set_base(document.base_direction());
@@ -1527,6 +1685,9 @@ pub(crate) fn plan<'f>(
         scrolls: focus.scrolls,
         entry_scrolls: Vec::new(),
         entry_hits: Vec::new(),
+        pane: 0,
+        cursor_pane: 0,
+        marked: None,
         #[cfg(test)]
         secrets: Vec::new(),
         #[cfg(test)]
@@ -1598,6 +1759,7 @@ pub(crate) fn plan<'f>(
                 id: "manyui.product".into(),
                 rect: (column_x, 0, column_w, header_h),
                 content: false,
+                pane: 0,
             });
         }
     }
@@ -1643,6 +1805,15 @@ pub(crate) fn plan<'f>(
             placed.rect.1 += top;
         }
         fixed.append(&mut ops);
+        if !document.regions().is_empty() {
+            // A labelled group, not a landmark (MUI-070 §3, LR-34a).
+            builder.boxes.push(PlanBox {
+                id: "manyui.footer".into(),
+                rect: (0, top, width, footer_h),
+                content: false,
+                pane: 0,
+            });
+        }
     }
 
     // Buttons: at the bottom right of the column, above the footer: Back,
@@ -1749,6 +1920,7 @@ pub(crate) fn plan<'f>(
                     widget: String::new(),
                     rect: (x, y, w, button_h),
                     content: false,
+                    pane: 0,
                 });
             }
             x += w + m.unit + 4 * m.ring;
@@ -1756,38 +1928,120 @@ pub(crate) fn plan<'f>(
         builder.mirror_since(mark);
         fixed.append(&mut builder.ops);
     }
+
+    // The region bar, above the buttons, naming the regions collapsed
+    // into it (MUI-070 LR-12); never cut: one wider than the column makes
+    // the frame stacked.
+    let regions = regions::ordered(document);
+    let mut bar = None;
+    if let Some(row) = row.filter(|row| !row.collapsed.is_empty()) {
+        let bottom = height - footer_h - actions_h;
+        let Some(laid) = builder.region_bar(&regions, row, (bottom, width))? else {
+            return Ok(Laid::Stacked);
+        };
+        fixed.append(&mut builder.ops);
+        bar = Some(laid);
+    }
+    let bar_h = bar.as_ref().map_or(0, |bar| bar.height);
     // The buttons' targets go after the rows', in drawing order.
     let button_targets = std::mem::take(&mut builder.targets);
 
-    let area = (header_h, height - footer_h - actions_h);
+    let area = (header_h, height - footer_h - actions_h - bar_h);
     if area.1 - area.0 < 3 * m.body_line.height {
         return Err(DrawError::TooSmall);
     }
 
-    // Content: the title, then the body.
-    builder.y = m.unit * 2;
-    let title_top = builder.y;
-    let title = builder.field(document.title(), false)?;
-    builder.text_block(&title, Weight::Bold, m.title, scheme.text)?;
-    builder.boxes.push(PlanBox {
-        id: "manyui.title".into(),
-        rect: (column_x, title_top, column_w, builder.y - title_top),
-        content: true,
-    });
-    builder.widget(document.root())?;
-    let content_height = builder.y + m.unit;
+    let marked = focus
+        .regions
+        .and_then(|frame| frame.marked)
+        .and_then(|index| regions.get(index));
+    builder.marked = marked.map(|region| region.id.to_owned());
+    let footer_rect = (!document.regions().is_empty() && footer_h > 0).then_some((
+        0,
+        height - footer_h,
+        width,
+        footer_h,
+    ));
+    let laid = match (row, focus.regions) {
+        (Some(row), Some(frame)) => {
+            let room = (area, (width, height));
+            match builder.panes(&regions, frame, row, room)? {
+                panes::Outcome::Panes(panes) => Some(panes),
+                panes::Outcome::Stacked => return Ok(Laid::Stacked),
+                panes::Outcome::WithoutToolbar => return Ok(Laid::WithoutToolbar),
+            }
+        }
+        _ => None,
+    };
+    let (content, area, area_x, column, content_height, panes, pane_key, drawn) = match laid {
+        Some(panes) => {
+            fixed.extend(panes.fixed);
+            let mut drawn = panes.drawn;
+            drawn.footer = footer_rect;
+            if let Some(bar) = bar {
+                drawn.bar = bar.buttons;
+                drawn.bar_rect = Some(bar.rect);
+            }
+            (
+                panes.content,
+                panes.area,
+                panes.area_x,
+                panes.column,
+                panes.content_height,
+                panes.panes,
+                panes.pane_key,
+                Some(drawn),
+            )
+        }
+        None => {
+            // Content: the title, then the body.
+            builder.y = m.unit * 2;
+            let title_top = builder.y;
+            let title = builder.field(document.title(), false)?;
+            builder.text_block(&title, Weight::Bold, m.title, scheme.text)?;
+            builder.boxes.push(PlanBox {
+                id: "manyui.title".into(),
+                rect: (column_x, title_top, column_w, builder.y - title_top),
+                content: true,
+                pane: 0,
+            });
+            builder.widget(document.root())?;
+            let content_height = builder.y + m.unit;
+            // Stacked, every region drawn (LR-14).
+            let drawn = (!regions.is_empty()).then(|| Drawn {
+                shown: (0..regions.len()).collect(),
+                footer: footer_rect,
+                ..Drawn::default()
+            });
+            (
+                std::mem::take(&mut builder.ops),
+                area,
+                (0, width),
+                (column_x, column_w),
+                content_height,
+                Vec::new(),
+                regions.len(),
+                drawn,
+            )
+        }
+    };
     builder.targets.extend(button_targets);
 
-    Ok(Plan {
+    Ok(Laid::Plan(Box::new(Plan {
         fixed,
-        content: builder.ops,
+        content,
         area,
+        area_x,
         content_height,
+        panes,
+        pane_key,
+        cursor_pane: builder.cursor_pane,
+        regions: drawn,
         focus: builder.focus,
         item_focus: builder.item_focus,
         cursor_row: builder.cursor_row,
         row_height: builder.row_height,
-        column: (column_x, column_w),
+        column,
         mirrored: builder.rtl,
         targets: builder.targets,
         boxes: builder.boxes,
@@ -1803,5 +2057,5 @@ pub(crate) fn plan<'f>(
         named: builder.named,
         #[cfg(test)]
         hidden: builder.hidden,
-    })
+    })))
 }
