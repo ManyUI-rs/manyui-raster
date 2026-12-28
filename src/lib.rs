@@ -136,6 +136,15 @@
 //! [`ControllerGate::presented`] only when the platform reports that very
 //! frame on screen. Keys act only on the frame on screen.
 //!
+//! The host's loop, for each new revision of the screen: hand it to the
+//! gate (`replace_document` or `replace_document_focused_by`), draw, pass
+//! the token to [`ControllerGate::presented`] once that frame is on
+//! screen, then send [`RasterKey::ReleaseHeld`] before the next key, after
+//! EVERY presented revision, even when no key is held: it gives the key
+//! held behind edits, or the select of the row a `need` asked for once the
+//! revision answering it shows that row (MUI-026, MUI-027), and nothing
+//! else delivers that select.
+//!
 //! Enter and OK act on the list's cursor only once the person has seen it:
 //! a first press on a cursor the frame on screen did not draw whole in
 //! view, or one a revision moved by itself, only shows it (KG-08a,
@@ -1088,23 +1097,24 @@ impl GraphicalRenderer {
                 }
             }
         }
-        // The row a wheel step asked for past the rows held (MUI-026), once
-        // a revision holds it: shown where the scroll goes on, at the
-        // bottom of the view going down, at the top going up.
-        if let Some((collection, index, down)) = controller.anchor_index(document) {
-            let row = index.and_then(|index| {
-                plan.targets.iter().find(|target| {
-                    target.content
-                        && target.pane == 0
-                        && target.target == Target::Item { collection, index }
-                })
-            });
-            if let Some(row) = row {
-                let (_, y, _, h) = row.rect;
-                let top = if down { y + h - visible as i32 } else { y };
-                offset = (top.max(0) as u32).min(max_offset);
-                controller.clear_anchor();
+        // The rows a wheel step asked for past the rows held (MUI-026), once
+        // a revision holds them: the edge row the view showed is drawn where
+        // it was, the new rows beside it, so that the scroll goes on.
+        if let Some((collection, edge, next, y)) = controller.anchor_rows(document) {
+            let top_of = |index: usize| {
+                plan.targets
+                    .iter()
+                    .find(|target| {
+                        target.content
+                            && target.pane == 0
+                            && target.target == Target::Item { collection, index }
+                    })
+                    .map(|target| target.rect.1)
+            };
+            if let Some(top) = edge.and_then(top_of).or_else(|| top_of(next)) {
+                offset = ((top - y).max(0) as u32).min(max_offset);
             }
+            controller.clear_anchor();
         }
         // Drawn whole and in view: only then may the focused row or tile be
         // activated (MUI-029).
@@ -1162,6 +1172,7 @@ impl GraphicalRenderer {
             controller.set_page_rows(u64::from(visible / row as u32));
         }
         controller.set_key_platform(self.keys);
+        controller.set_row_edges(row_edges(document, &plan, offset, visible));
         controller.laid_out(page, in_view, cursor_hidden);
         let offsets = plan.panes.iter().map(|pane| (pane.region, pane.offset));
         controller.regions_drawn(document, plan.regions.clone(), offsets);
@@ -1320,6 +1331,47 @@ fn content_clip(canvas: &Canvas, plan: &layout::Plan) -> Clip {
         x1: plan.area_x.1.min(canvas.width() as i32),
         y1: plan.area.1,
     }
+}
+
+/// Where `plan` draws the first and the last rows each tree or table of
+/// `document` holds in the scrolling area of the focus, at `offset`: their
+/// tops in pixels from the top of the view, when drawn there even in part.
+fn row_edges(
+    document: &Document,
+    plan: &layout::Plan,
+    offset: u32,
+    visible: u32,
+) -> Vec<controller::RowEdges> {
+    let widgets = controller::collections(document);
+    let mut edges = vec![controller::RowEdges::default(); widgets.len()];
+    let (offset, visible) = (offset as i32, visible as i32);
+    for target in plan
+        .targets
+        .iter()
+        .filter(|target| target.content && target.pane == 0)
+    {
+        let Target::Item { collection, index } = target.target else {
+            continue;
+        };
+        let Some((_, held, _)) = widgets
+            .get(collection)
+            .and_then(|widget| controller::window_of(widget))
+        else {
+            continue;
+        };
+        let (_, y, _, h) = target.rect;
+        if y + h <= offset || y >= offset + visible {
+            continue;
+        }
+        let edge = &mut edges[collection];
+        if index == 0 {
+            edge.first = Some(y - offset);
+        }
+        if index as u64 + 1 == held {
+            edge.last = Some(y - offset);
+        }
+    }
+    edges
 }
 
 /// How far content coordinates move down on the canvas.

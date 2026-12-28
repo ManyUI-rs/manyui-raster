@@ -882,69 +882,85 @@ fn a_need_answered_otherwise_selects_nothing() {
     );
 }
 
+/// The top on the canvas of the table's row `index` in the window, when
+/// the frame on screen draws it whole.
+fn row_top(renderer: &GraphicalRenderer, index: usize) -> Option<u32> {
+    let rows: Vec<(usize, PixelRect)> = renderer
+        .targets()
+        .iter()
+        .filter_map(|(target, rect)| match target {
+            Target::Item { index, .. } => Some((index, rect)),
+            _ => None,
+        })
+        .collect();
+    let whole = rows.iter().map(|(_, rect)| rect.height).max()?;
+    rows.into_iter()
+        .find(|(row, rect)| *row == index && rect.height == whole)
+        .map(|(_, rect)| rect.y)
+}
+
+/// `batches` of a hundred wheel steps down, a frame presented after each:
+/// the item actions they gave.
+fn wheel_down(
+    renderer: &mut GraphicalRenderer,
+    gate: &mut ControllerGate,
+    batches: usize,
+) -> Vec<ItemAction> {
+    let mut actions = Vec::new();
+    for _ in 0..batches {
+        for key in wheel_keys(-100) {
+            if let Some(intent) = item_intent(gate.handle(key)) {
+                actions.push(intent.action);
+            }
+        }
+        present(renderer, gate);
+    }
+    actions
+}
+
 /// MUI-026: the wheel reaches every row of a windowed table. At the end of
-/// what is drawn, a wheel step past the rows held asks for the next ones
-/// with a `need`, once until they arrive, moving and activating nothing;
-/// the frame of the answer shows the row after those that were drawn, so
-/// that the scroll goes on where it was.
+/// what is drawn, its last held row in view, a wheel step asks for the next
+/// rows with a `need`, once until a revision comes, moving and activating
+/// nothing; the frame of the answer draws that last row where it was, the
+/// new rows under it, so that the scroll goes on where it was, even when a
+/// revision that does not hold them yet (a clock, a progress line) came
+/// first (Installer's review).
 #[test]
 fn the_wheel_asks_for_rows_past_the_window() {
     let mut renderer = renderer(Style::light());
-    let mut gate = shown(&mut renderer, files(256, 0, 2000, 1, None));
-    let mut needs = Vec::new();
-    for _ in 0..20 {
-        for key in wheel_keys(-100) {
-            if let Some(intent) = item_intent(gate.handle(key)) {
-                needs.push(intent.action);
-            }
+    for between in [false, true] {
+        let mut gate = shown(&mut renderer, files(256, 0, 2000, 1, None));
+        let needs = wheel_down(&mut renderer, &mut gate, 20);
+        assert_eq!(
+            needs,
+            vec![ItemAction::Need {
+                first: 128,
+                count: 256
+            }]
+        );
+        assert_eq!(gate.focused_item(), Some(("t", "r0")));
+        // The last held row is in view.
+        let last = row_top(&renderer, 255).unwrap();
+        if between {
+            gate.replace_document(files(256, 0, 2000, 2, None));
+            present(&mut renderer, &mut gate);
+            assert_eq!(row_top(&renderer, 255), Some(last));
         }
+        gate.replace_document(files(256, 128, 2000, 3, None));
         present(&mut renderer, &mut gate);
+        // Row 255 is now index 127, where it was; row 256 under it.
+        assert_eq!(row_top(&renderer, 127), Some(last), "{between}");
+        assert!(row_top(&renderer, 128).is_some_and(|top| top > last));
     }
-    assert_eq!(
-        needs,
-        vec![ItemAction::Need {
-            first: 128,
-            count: 256
-        }]
-    );
-    assert_eq!(gate.focused_item(), Some(("t", "r0")));
-    // The rows drawn whole in view, by index in the window.
-    let shown_rows = |renderer: &GraphicalRenderer| -> Vec<usize> {
-        let rows: Vec<(usize, u32)> = renderer
-            .targets()
-            .iter()
-            .filter_map(|(target, rect)| match target {
-                Target::Item { index, .. } => Some((index, rect.height)),
-                _ => None,
-            })
-            .collect();
-        let whole = rows.iter().map(|(_, height)| *height).max().unwrap_or(0);
-        rows.into_iter()
-            .filter(|(_, height)| *height == whole)
-            .map(|(index, _)| index)
-            .collect()
-    };
-    // The last held row is in view.
-    assert!(shown_rows(&renderer).contains(&255));
+    let mut gate = shown(&mut renderer, files(256, 0, 2000, 1, None));
+    wheel_down(&mut renderer, &mut gate, 20);
     gate.replace_document(files(256, 128, 2000, 2, None));
     present(&mut renderer, &mut gate);
-    // Row 256, the first new one, is now index 128, at the bottom.
-    let rows = shown_rows(&renderer);
-    assert!(rows.contains(&128), "{rows:?}");
-    assert!(!rows.contains(&129), "{rows:?}");
     // The window no longer holds `r0`: the table has no focus now, by the
     // core's rule for a focused row gone (MUI-027), not by the wheel's.
     assert_eq!(gate.focused_item(), None);
     // On: the next block.
-    let mut needs = Vec::new();
-    for _ in 0..20 {
-        for key in wheel_keys(-100) {
-            if let Some(intent) = item_intent(gate.handle(key)) {
-                needs.push(intent.action);
-            }
-        }
-        present(&mut renderer, &mut gate);
-    }
+    let needs = wheel_down(&mut renderer, &mut gate, 20);
     assert_eq!(
         needs,
         vec![ItemAction::Need {
@@ -978,4 +994,88 @@ fn the_wheel_never_asks_for_a_table_held_whole() {
         }
         present(&mut renderer, &mut gate);
     }
+}
+
+/// No redundant select (Installer's review): not after the person's own
+/// moves away and back, whose selects told the host, nor once a later
+/// revision's `focused` is that row already.
+#[test]
+fn a_need_answered_is_not_told_twice() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, files(256, 0, 2000, 1, None));
+    gate.handle(RasterKey::Bottom).unwrap();
+    gate.replace_document(files(256, 1744, 2000, 2, None));
+    present(&mut renderer, &mut gate);
+    assert_eq!(
+        action(gate.handle(RasterKey::Previous)),
+        Some(ItemAction::Select("r1998".into()))
+    );
+    assert_eq!(
+        action(gate.handle(RasterKey::Next)),
+        Some(ItemAction::Select("r1999".into()))
+    );
+    present(&mut renderer, &mut gate);
+    assert_eq!(
+        gate.handle(RasterKey::ReleaseHeld),
+        Ok(RasterOutcome::Continue)
+    );
+    let mut gate = shown(&mut renderer, files(256, 0, 2000, 1, None));
+    gate.handle(RasterKey::Bottom).unwrap();
+    gate.replace_document(files(256, 1744, 2000, 2, None));
+    present(&mut renderer, &mut gate);
+    gate.replace_document(files(256, 1744, 2000, 3, Some("r1999")));
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_item(), Some(("t", "r1999")));
+    assert_eq!(
+        gate.handle(RasterKey::ReleaseHeld),
+        Ok(RasterOutcome::Continue)
+    );
+}
+
+/// A windowed table with the focus, followed by more content than the
+/// view holds: at the end of the page, the table's last row is far out of
+/// view, so the wheel asks for nothing, and the view stays at the end of
+/// the page rather than going back up to the table (Installer's review).
+#[test]
+fn the_wheel_keeps_scrolling_content_below_a_window() {
+    let mut renderer = renderer(Style::light());
+    let rows = (0..40)
+        .map(|n| TableRow {
+            id: format!("r{n}"),
+            cells: vec![format!("fichier-{n}.txt"), format!("{n} Ko")],
+        })
+        .collect();
+    let mut children = vec![Widget::Table {
+        id: "t".into(),
+        columns: vec![column("Nom", Align::Start), column("Taille", Align::End)],
+        sort: None,
+        rows,
+        window: Some(Window {
+            offset: 0,
+            total: 2000,
+        }),
+        focused: None,
+    }];
+    children.extend((0..80).map(|n| Widget::Text {
+        id: format!("note{n}"),
+        text: format!("Note {n}"),
+    }));
+    children.push(done());
+    let document = |revision| {
+        Document::new("files".into(), "Fichiers".into(), group(children.clone()))
+            .unwrap()
+            .with_revision(revision)
+    };
+    let mut gate = shown(&mut renderer, document(1));
+    assert_eq!(gate.focused_item(), Some(("t", "r0")));
+    let needs = wheel_down(&mut renderer, &mut gate, 20);
+    assert_eq!(needs, Vec::new());
+    let page = gate.page().unwrap();
+    assert!(page.max_offset > 0);
+    assert_eq!(page.offset, page.max_offset);
+    // A revision keeps the view where the person scrolled it.
+    gate.replace_document(document(2));
+    present(&mut renderer, &mut gate);
+    let page = gate.page().unwrap();
+    assert_eq!(page.offset, page.max_offset);
 }
