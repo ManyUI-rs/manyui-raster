@@ -718,3 +718,73 @@ fn a_tiny_selected_tile_is_still_drawn_and_marked() {
     // A ring of a few pixels around a tile smaller than one.
     assert!(differ > 20, "{differ}");
 }
+
+/// Each text of `ops` in order: its x and width.
+fn text_spans(ops: &[layout::Op]) -> Vec<(i32, i32)> {
+    ops.iter()
+        .filter_map(|op| match op {
+            layout::Op::Text { x, line, .. } => Some((*x, line.width.ceil() as i32)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn centred_number_and_decimal_columns_are_placed() {
+    // GV-31: a centred column is centred and, without a start-aligned
+    // column, takes the room left; GV-32, GV-40: a number or decimal
+    // column is drawn as an end-aligned one until this renderer aligns
+    // marks.
+    let table = |columns: Vec<Column>, cells: Vec<&str>| {
+        let document = Document::new(
+            "files".into(),
+            "Fichiers".into(),
+            group(vec![Widget::Table {
+                id: "t".into(),
+                columns,
+                sort: None,
+                rows: vec![TableRow {
+                    id: "a".into(),
+                    cells: cells.into_iter().map(Into::into).collect(),
+                }],
+                window: None,
+                focused: None,
+            }]),
+        )
+        .unwrap();
+        let mut renderer = renderer(Style::light());
+        let unit = renderer.look.metrics.unit;
+        let mut gate = ControllerGate::new(document).unwrap();
+        let plan = plan_of(&mut renderer, &mut gate);
+        (plan.column, unit, text_spans(&plan.content))
+    };
+    let (_, _, drawn) = table(
+        vec![
+            column("Nom", Align::Start),
+            column("Emplacement centré", Align::Center),
+            column("Taille en octets", Align::Number),
+            column("Prix en euros", Align::Decimal(',')),
+        ],
+        vec!["a.txt", "x", "12", "3,50"],
+    );
+    // The title, the four headers, then the row's four cells.
+    assert_eq!(drawn.len(), 9, "{drawn:?}");
+    let (header, cell) = (drawn[2], drawn[6]);
+    let middle = |(x, w): (i32, i32)| 2 * x + w;
+    assert!(
+        (middle(header) - middle(cell)).abs() <= 2,
+        "{header:?} {cell:?}"
+    );
+    for (header, cell) in [(drawn[3], drawn[7]), (drawn[4], drawn[8])] {
+        assert_eq!(header.0 + header.1, cell.0 + cell.1);
+        assert!(cell.0 > header.0);
+    }
+    let ((column_x, column_w), unit, drawn) = table(
+        vec![column("Nom", Align::Center), column("Taille", Align::End)],
+        vec!["a.txt", "4 Ko"],
+    );
+    assert_eq!(drawn.len(), 5, "{drawn:?}");
+    let right = column_x + column_w - unit;
+    assert_eq!(drawn[2].0 + drawn[2].1, right);
+    assert_eq!(drawn[4].0 + drawn[4].1, right);
+}

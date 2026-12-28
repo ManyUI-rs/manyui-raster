@@ -2,8 +2,8 @@
 //!
 //! A tree or table is drawn as rows under column headers: real columns of
 //! proportional text, measured. The other columns keep their width; the
-//! name (a tree's first column, a table's first start-aligned one) takes
-//! the room left and is cut with an ellipsis when it needs more, then columns are
+//! name (a tree's first column, a table's first start-aligned one, else
+//! its first centred one, GV-31) takes the room left and is cut with an ellipsis when it needs more, then columns are
 //! dropped from the right, and the header counts them (`+2`). The sort
 //! direction is a drawn triangle, not a colour (MUI-025). A tree row is
 //! indented by depth up to [`TREE_INDENT_LEVELS`], deeper rows show their
@@ -158,6 +158,19 @@ fn range(window: &Window, held: usize) -> String {
 type Edges = (i32, i32, i32, i32);
 
 /// Clip `rect` to `within`; an empty result keeps its corner inside.
+/// Where a text `text_w` wide starts in a cell of `width` from `start`.
+/// `Center` is centred, the odd pixel at the end (GV-31). `Number` and
+/// `Decimal` are drawn as `End` (GV-32, GV-40): this renderer has no
+/// tabular figures nor decimal alignment yet, and a cell without a mark
+/// aligns at its end under GV-33 too.
+fn aligned(align: Align, start: i32, width: i32, text_w: i32) -> i32 {
+    match align {
+        Align::Start => start,
+        Align::Center => start + (width - text_w).max(0) / 2,
+        _ => start + width - text_w,
+    }
+}
+
 fn clip((x0, y0, x1, y1): Edges, (wx0, wy0, wx1, wy1): Edges) -> Edges {
     let x0 = x0.max(wx0).min(wx1);
     let y0 = y0.max(wy0).min(wy1);
@@ -362,9 +375,9 @@ impl Builder<'_, '_> {
         let name = if held.tree {
             (count > 0).then_some(0)
         } else {
-            held.columns
-                .iter()
-                .position(|column| column.align == Align::Start)
+            // The first `Start` column, else the first `Center` one (GV-31).
+            let first = |align: Align| held.columns.iter().position(|column| column.align == align);
+            first(Align::Start).or_else(|| first(Align::Center))
         };
         // Each row's indentation, expander and depth, before its name.
         let mut leads = Vec::with_capacity(held.rows.len());
@@ -470,10 +483,12 @@ impl Builder<'_, '_> {
                     false,
                 )?;
                 let text_w = line.width.ceil() as i32;
-                let x = match held.columns[index].align {
-                    Align::Start => xs[index],
-                    Align::End => xs[index] + column_w[index] - mark - text_w,
-                };
+                let x = aligned(
+                    held.columns[index].align,
+                    xs[index],
+                    column_w[index] - mark,
+                    text_w,
+                );
                 self.text_op(line, (x, y + text_dy), (Weight::Bold, m.body), s.muted);
                 if let Some(sort) = held.sort.filter(|_| mark > 0) {
                     let direction = match sort.direction {
@@ -606,10 +621,12 @@ impl Builder<'_, '_> {
                     escaped[column],
                 )?;
                 cut |= was_cut;
-                let x = match held.columns[column].align {
-                    Align::Start => xs[column] + lead,
-                    Align::End => xs[column] + column_w[column] - line.width.ceil() as i32,
-                };
+                let x = aligned(
+                    held.columns[column].align,
+                    xs[column] + lead,
+                    column_w[column] - lead,
+                    line.width.ceil() as i32,
+                );
                 self.text_op(line, (x, y + text_dy), body, colour);
             }
             if focused && zone_focused && cut {

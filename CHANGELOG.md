@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### `manyui-rs` main `e1687ec` (MUI-071 step 2)
+
+- `manyui-core`, `manyui-gate` and `manyui-cli` are pinned to `manyui-rs` main `e1687ec`: row icons, grid presentations and the `Center`, `Number` and `Decimal(mark)` column alignments in the core (MUI-071 step 2), and the text console following a revision's choices and entries (MUI-027). Its dependencies are those of `8249789`, so `Cargo.lock` changes only in the pinned revision.
+- **Alignments (GV-31, GV-32, GV-40):** a `Center` column's header and cells are centred, the odd pixel at the end, and the first `Center` column takes the room left and is cut, as the name, in a table without a `Start` column. `Number` and `Decimal(mark)` are drawn as `End`, without tabular figures or decimal alignment yet; an alignment added later is drawn as `End` too.
+- Icons and grid presentations are not drawn yet: such a document draws as a table without markers (GV-40). The French test labels gain `icons`, the words the text console's tests use. Nothing drawn here changes, and the golden images are unchanged.
+
 ### Layout regions (MUI-070 step 4)
 
 A document that marks regions (`Document::with_regions`) is now arranged by the canvas width, no longer drawn stacked as plain groups. A document without regions draws and behaves as before, and the existing golden images are unchanged.
