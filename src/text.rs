@@ -1365,6 +1365,19 @@ fn paragraph_levels(text: &str) -> Vec<Level> {
     BidiInfo::new(text, Some(Level::ltr())).levels
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many cluster starts `push_groups` compared on this thread.
+    static SEARCH_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many cluster starts `push_groups` compared on this thread since it
+/// started, for a test that the search stays far below quadratic.
+#[cfg(test)]
+pub(crate) fn search_steps() -> u64 {
+    SEARCH_STEPS.with(std::cell::Cell::get)
+}
+
 /// The glyphs of one shaped run as groups: consecutive glyphs of one
 /// cluster, each group spanning the bytes up to the next cluster.
 fn push_groups(
@@ -1395,9 +1408,15 @@ fn push_groups(
             pen += advance;
             index += 1;
         }
+        // The next cluster's start, by binary search: `starts` is sorted,
+        // and a search from the beginning for each group made a long
+        // logical line quadratic (MUI-059 TA-54).
         let next = starts
-            .iter()
-            .find(|start| **start > cluster)
+            .get(starts.partition_point(|start| {
+                #[cfg(test)]
+                SEARCH_STEPS.with(|steps| steps.set(steps.get() + 1));
+                *start <= cluster
+            }))
             .map_or(length, |start| *start as usize);
         let bytes = range.start + cluster as usize..range.start + next.min(length);
         let space = text

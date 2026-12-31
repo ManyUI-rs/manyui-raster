@@ -766,3 +766,27 @@ fn the_accessibility_node_is_a_multiline_text_input() {
         Some("widget:body")
     );
 }
+
+#[test]
+fn a_long_logical_line_is_wrapped_in_far_less_than_quadratic_steps() {
+    // One logical line of 8,000 and of 32,000 characters: the search for
+    // each group's next cluster counts its comparisons. Linear is a ratio
+    // of 4, n log n about 4.6, quadratic 16; steps are counted, not
+    // timed, so the test does not depend on the machine's load.
+    let mut engine = TextEngine::new(Fonts::noto_sans().unwrap());
+    let mut steps = |length: usize| {
+        let text: String = "abcd ".chars().cycle().take(length).collect();
+        let before = crate::text::search_steps();
+        let wrapped = engine
+            .wrap(Weight::Regular, 18, &text, false, 600.0)
+            .unwrap();
+        assert!(wrapped.rows.len() > 1);
+        crate::text::search_steps() - before
+    };
+    let short = steps(8_000);
+    let long = steps(32_000);
+    assert!(short > 0);
+    // At most two comparisons per bit of the index, for each group.
+    assert!(long <= 32_000 * 2 * 16, "{long}");
+    assert!(long < 8 * short, "{short} {long}");
+}
