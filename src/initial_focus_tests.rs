@@ -11,7 +11,7 @@
 
 use super::*;
 use manyui_core::{Align, Choice, Column, RegionRole, Select, TableRow, TextEdit};
-use manyui_gate::Controller;
+use manyui_gate::{Controller, GateError};
 
 fn renderer(width: u32, height: u32) -> GraphicalRenderer {
     GraphicalRenderer::new(
@@ -584,4 +584,84 @@ fn a_mark_off_the_choices_leaves_the_list_without_a_cursor() {
     );
     let gate = ControllerGate::new_focused(plain, None).unwrap();
     assert_eq!(gate.focused_choice(), None);
+}
+
+/// MUI-052: a form marked OK keeps its first enabled choice as the cursor
+/// when the mark is on its entry or its table, so that Enter in the field
+/// and OK answer the screen, as on the same form without the mark
+/// (Installer's review). A click on OK first focuses it, and the next
+/// one, once a frame shows OK focused, acts.
+#[test]
+fn a_form_marked_ok_keeps_its_cursor_for_enter_and_ok() {
+    let form = |mark: Option<&str>| {
+        let root = group(
+            "root",
+            "",
+            vec![
+                entry("host", "Host"),
+                table("disks", &["sda", "sdb"], None),
+                choice("next", "Next"),
+                choice("back", "Back"),
+            ],
+        );
+        let doc = Document::new("install".into(), "Install".into(), root)
+            .unwrap()
+            .with_ok();
+        match mark {
+            Some(id) => doc.with_initial_focus(id).unwrap(),
+            None => doc,
+        }
+    };
+    let next = RasterOutcome::Select(Select {
+        screen_id: "install".into(),
+        choice_id: "next".into(),
+    });
+    for mark in [None, Some("host"), Some("disks")] {
+        for focused in [false, true] {
+            let doc = form(mark);
+            let build = || match focused {
+                false => ControllerGate::new(doc.clone()).unwrap(),
+                true if mark.is_some() => ControllerGate::new_focused(doc.clone(), None).unwrap(),
+                true => ControllerGate::new_focused(doc.clone(), Some("next")).unwrap(),
+            };
+            let case = format!("{mark:?} focused {focused}");
+            assert_eq!(build().focused_choice(), Some("next"), "{case}");
+            let mut r = renderer(1024, 768);
+
+            // Enter in the entry, once a frame is drawn.
+            let mut gate = build();
+            show(&mut r, &mut gate);
+            if mark != Some("host") {
+                // The table, marked or as the renderer's own first focus;
+                // Tab goes to the entry, after the tables (MUI-048).
+                assert_eq!(focus_key(&r), "item:disks/sda", "{case}");
+                press(&mut r, &mut gate, RasterKey::NextZone);
+            }
+            assert_eq!(focus_key(&r), "widget:host", "{case}");
+            let enter = press(&mut r, &mut gate, RasterKey::Activate);
+            assert_eq!(enter, next, "{case}");
+
+            // A click on OK, twice. The first, released before the frame
+            // focusing OK is on screen, only focuses it.
+            let mut gate = build();
+            show(&mut r, &mut gate);
+            let ok = RasterKey::Point(Target::Ok);
+            assert_eq!(gate.handle(ok.clone()), Ok(RasterOutcome::Continue));
+            let first = gate.handle(RasterKey::Press(Target::Ok));
+            assert_eq!(first, Err(GateError::UnseenFocus), "{case}");
+            show(&mut r, &mut gate);
+            // The second, with a frame on screen between its press and its
+            // release, answers the screen as Enter does.
+            press(&mut r, &mut gate, ok);
+            let second = press(&mut r, &mut gate, RasterKey::Press(Target::Ok));
+            assert_eq!(second, next, "{case}");
+        }
+    }
+    // Arriving on the mark still acts on nothing before a frame (IF-19).
+    let doc = form(Some("host"));
+    let mut c = RasterController::new(&doc);
+    assert_eq!(
+        c.handle(&doc, RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
 }

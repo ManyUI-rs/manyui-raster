@@ -197,7 +197,9 @@
 //! choice keeps the cursor off a destructive first choice, and a mark on
 //! any other zone leaves the list without a cursor, as the host's `None`
 //! did before the mark, so that Enter in a marked entry selects nothing
-//! (IF-14, IF-20). The region
+//! (IF-14, IF-20), except on a screen marked OK, which keeps its first
+//! enabled choice so that Enter in a field and OK answer it (MUI-052). The
+//! region
 //! holding it is the active one and is drawn, one at a time too, and
 //! LR-19's memory starts with it (IF-16, IF-17); the first frame opens at
 //! the top, as on any new screen (IF-18). Arriving there gives nothing,
@@ -2342,8 +2344,12 @@ impl Controller for RasterController {
             // a cursor, as the host's `None` did before the mark: Enter in a
             // marked entry never selects the first choice, which may be a
             // destructive one (IF-14, IF-20), and Tab into the list puts
-            // the cursor on its first choice as the person's own move.
-            if (collection.is_some() || entry.is_some()) && marked == Some(first) {
+            // the cursor on its first choice as the person's own move. A
+            // screen marked OK keeps its first enabled choice, so that
+            // Enter in a field and OK answer the screen (MUI-052); a host
+            // never marks OK where the first choice is destructive.
+            let off_choices = collection.is_some() || entry.is_some();
+            if off_choices && marked == Some(first) && !document.has_ok() {
                 selected = None;
             }
             if let Some(index) = collection {
