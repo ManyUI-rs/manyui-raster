@@ -78,7 +78,7 @@ OK, and Enter in a text entry, answer only a screen marked `with_ok()`:
 with its first choice when it is enabled and not an action, else with
 nothing, never a later choice, and with `RasterOutcome::Confirm` on a
 screen without choices. A list cursor the person moved there on purpose
-answers instead (provisional, for the owner to confirm); the radio dot
+answers instead (the owner, 2026-12-31); the radio dot
 marks exactly what they would take.
 
 A grapheme cluster no embedded font draws (CJK, an emoji) is drawn as

@@ -39,13 +39,14 @@
 //! 2026-12-31) is the screen's first choice, only when it is enabled and
 //! not an action, and otherwise nothing: never a later choice. The list's
 //! cursor answers instead only when the person put it there on purpose
-//! (an arrow or a press on its row, or the host's focus for the person's
-//! key or its initial focus on a choice); a cursor this controller put
-//! there by itself, on a new screen, after a revision or on Tab into the
-//! list, does not. With no cursor that answers and an enabled first
+//! (an arrow or a press on its row, the host's focus for the person's key
+//! or whenever it moves the cursor, a revision's confirmed first, or its
+//! initial focus on a choice); a cursor this controller put there by
+//! itself, on a new screen, on the fallback of a revision or on Tab into
+//! the list, does not. With no cursor that answers and an enabled first
 //! choice, the first Enter or OK puts the cursor on that choice and shows
-//! it, and the next one acts (KG-08d). This reading of a cursor is
-//! provisional, for the owner to confirm: [`answers`] holds it.
+//! it, and the next one acts (KG-08d). The owner confirmed this reading of
+//! a cursor on 2026-12-31: [`answers`] holds it.
 //!
 //! # Show, then act (KG-08a, KG-08c, KG-08d)
 //!
@@ -988,10 +989,7 @@ pub(crate) fn picks_cursor(
 /// Whether the list's cursor, the choice at `cursor` of `screen`, is the
 /// screen's answer for OK and Enter in a text entry (MUI-052, the owner,
 /// 2026-12-31): the first choice, or the one the person put the cursor on
-/// on purpose (`chosen`). That a chosen cursor answers is the reading
-/// provisionally chosen, for the owner to confirm; returning
-/// `cursor == 0` alone makes OK and Enter in a field take the first
-/// choice only.
+/// on purpose (`chosen`), as the owner confirmed on 2026-12-31.
 pub(crate) fn answers(screen: &Screen, cursor: usize, chosen: Option<&str>) -> bool {
     cursor == 0
         || screen
@@ -2677,8 +2675,11 @@ impl Controller for RasterController {
             _ => self.cursor_moved,
         };
         self.cursor_moved = moved;
-        // For the person's key, the host's focus is chosen on purpose.
-        if matches!(cause, FocusCause::Person) {
+        // The host's focus is chosen on purpose for the person's key, and
+        // whenever it moves the cursor: a revision's is confirmed first
+        // (KG-08d), then answers. Repeating a cursor this controller put
+        // there by itself does not make it the answer (Installer's review).
+        if matches!(cause, FocusCause::Person) || self.focused_choice() != before.as_deref() {
             self.choose_cursor();
         }
         (self.ok, self.back) = chrome(document);

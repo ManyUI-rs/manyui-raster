@@ -2,7 +2,7 @@
 //! 2026-12-31): they answer only a screen marked OK, with its first choice
 //! only when it is enabled and not an action, else nothing, never a later
 //! choice; a cursor the person put on a choice on purpose answers instead
-//! (the reading chosen, for the owner to confirm), and the radio dot marks
+//! (the owner, 2026-12-31), and the radio dot marks
 //! exactly what they would take (KG-07).
 
 use super::*;
@@ -444,4 +444,51 @@ fn a_press_elsewhere_drops_a_held_enter_and_a_key_that_moves_nothing_keeps_it() 
         present(&mut renderer, &mut gate);
         assert_eq!(gate.handle(RasterKey::ReleaseHeld), expected, "{key:?}");
     }
+}
+
+/// MUI-052, KG-08d: a cursor the host moves with a revision is the host's
+/// answer, not one this controller put there by itself. OK first confirms
+/// it, then takes it, and never jumps back to the first choice (Installer's
+/// review: a disk list whose selection the host moves).
+#[test]
+fn a_cursor_the_host_moved_with_a_revision_answers_once_confirmed() {
+    use manyui_gate::FocusCause;
+    let disks = |revision: u64| {
+        form(true, false, vec![choice("sda", true), choice("sdb", true)]).with_revision(revision)
+    };
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new_focused(disks(1), Some("sda")).unwrap();
+    present(&mut renderer, &mut gate);
+    gate.replace_document_focused_by(disks(2), Some("sdb"), FocusCause::Revision)
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(press_ok(&mut renderer, &mut gate), nothing());
+    assert_eq!(gate.focused_choice(), Some("sdb"));
+    present(&mut renderer, &mut gate);
+    assert!(marked(&renderer, "sdb"));
+    assert_eq!(gate.handle(RasterKey::Press(Target::Ok)), selects("sdb"));
+}
+
+/// The host repeating a cursor this controller put there by itself does not
+/// make it the answer.
+#[test]
+fn a_cursor_the_host_only_repeats_does_not_answer() {
+    use manyui_gate::FocusCause;
+    let form = |revision: u64| {
+        form(
+            true,
+            false,
+            vec![choice("connect", false), choice("save", true)],
+        )
+        .with_revision(revision)
+    };
+    let mut renderer = renderer();
+    let mut gate = shown(&mut renderer, form(1));
+    assert_eq!(gate.focused_choice(), Some("save"));
+    gate.replace_document_focused_by(form(2), Some("save"), FocusCause::Revision)
+        .unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(press_ok(&mut renderer, &mut gate), nothing());
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.handle(RasterKey::Press(Target::Ok)), nothing());
 }
