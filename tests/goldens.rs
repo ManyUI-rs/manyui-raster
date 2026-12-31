@@ -19,7 +19,10 @@
 //! the preview shown read-only after F6), side by side under the desktop
 //! rule at 1024 × 768, a focused splitter moved by Right, right to left
 //! in Arabic at 1280 × 800 in light and dark, and stacked at 800 × 600
-//! where the preview holds a warning. Pixels are compared exactly.
+//! where the preview holds a warning, and the browser marked with the
+//! initial focus on its places (MUI-075): one at a time at 800 × 600, the
+//! same image as Shift+F6 to them, and side by side at 1280 × 800 on
+//! their `focused` row. Pixels are compared exactly.
 //!
 //! Every text is shaped by harfrust since MUI-057 stage 4, Latin included,
 //! so every golden changed once with it (one release note for the
@@ -1574,6 +1577,11 @@ fn name_table(id: &str, header: &str, rows: &[&str]) -> Widget {
 /// (`Navigation`), files (`Main`), a preview (`Aside`) and the footer as
 /// its status, the preview holding a warning when `warned`.
 fn browser(texts: &BrowserTexts, dir: Direction, warned: bool) -> Document {
+    browser_on(texts, dir, warned, None)
+}
+
+/// [`browser`], the places' `focused` row `place` (MUI-024).
+fn browser_on(texts: &BrowserTexts, dir: Direction, warned: bool, place: Option<&str>) -> Document {
     let path = Widget::TextEntry {
         id: "path".into(),
         label: texts.path.into(),
@@ -1583,7 +1591,24 @@ fn browser(texts: &BrowserTexts, dir: Direction, warned: bool) -> Document {
         enabled: true,
         error: None,
     };
-    let places = name_table("place-list", texts.name, &["home", "music", "usb"]);
+    let places = match name_table("place-list", texts.name, &["home", "music", "usb"]) {
+        Widget::Table {
+            id,
+            columns,
+            sort,
+            rows,
+            window,
+            ..
+        } => Widget::Table {
+            id,
+            columns,
+            sort,
+            rows,
+            window,
+            focused: place.map(Into::into),
+        },
+        other => other,
+    };
     let rows = ["notes.txt", "photo.png", "report.pdf"];
     let files = name_table("file-list", texts.name, &rows);
     let mut preview = vec![text("details", texts.details)];
@@ -1626,6 +1651,14 @@ fn regions_match_their_golden_images() {
     let french = || browser(&FRENCH_BROWSER, Direction::Ltr, false);
     let arabic = browser(&ARABIC_BROWSER, Direction::Rtl, false);
     let warned = browser(&FRENCH_BROWSER, Direction::Ltr, true);
+    // Back from a question, the initial focus on the places (MUI-075
+    // IF-16, IF-17): one at a time, as Shift+F6 draws them; side by side,
+    // on their `focused` row.
+    let marked = |place: Option<&str>| {
+        browser_on(&FRENCH_BROWSER, Direction::Ltr, false, place)
+            .with_initial_focus("place-list")
+            .unwrap()
+    };
     // The places' splitter, the region after the path bar.
     let splitter = RasterKey::Point(Target::Splitter(1));
     // Each case: its name, the document, the keys pressed, each on the
@@ -1674,6 +1707,24 @@ fn regions_match_their_golden_images() {
             vec![RasterKey::NextRegion],
             FRENCH,
             (800, 600),
+            SideBySide::Kms,
+            false,
+        ),
+        (
+            "regions-places",
+            marked(None),
+            vec![],
+            FRENCH,
+            (800, 600),
+            SideBySide::Kms,
+            false,
+        ),
+        (
+            "regions-marked",
+            marked(Some("music")),
+            vec![],
+            FRENCH,
+            (1280, 800),
             SideBySide::Kms,
             false,
         ),
