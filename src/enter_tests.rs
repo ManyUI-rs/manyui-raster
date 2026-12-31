@@ -1,0 +1,447 @@
+//! Enter in a text entry and OK (MUI-052, amended by the owner on
+//! 2026-12-31): they answer only a screen marked OK, with its first choice
+//! only when it is enabled and not an action, else nothing, never a later
+//! choice; a cursor the person put on a choice on purpose answers instead
+//! (the reading chosen, for the owner to confirm), and the radio dot marks
+//! exactly what they would take (KG-07).
+
+use super::*;
+use manyui_core::{Choice, Select};
+
+fn renderer() -> GraphicalRenderer {
+    GraphicalRenderer::new(
+        Fonts::noto_sans().unwrap(),
+        Style::light(),
+        MissingGlyphs::Replace,
+        1024,
+        768,
+        None,
+    )
+    .unwrap()
+}
+
+fn present(renderer: &mut GraphicalRenderer, gate: &mut ControllerGate) {
+    let token = renderer.draw(gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+}
+
+fn shown(renderer: &mut GraphicalRenderer, document: Document) -> ControllerGate {
+    let mut gate = ControllerGate::new(document).unwrap();
+    present(renderer, &mut gate);
+    gate
+}
+
+fn entry(id: &str) -> Widget {
+    Widget::TextEntry {
+        id: id.into(),
+        label: "Name".into(),
+        value: "ab".into(),
+        caret: 2,
+        max_length: 63,
+        enabled: true,
+        error: None,
+    }
+}
+
+fn choice(id: &str, enabled: bool) -> Widget {
+    Widget::Choice(Choice {
+        id: id.into(),
+        label: id.into(),
+        enabled,
+    })
+}
+
+/// The entry `host`, then `choices`, marked OK when `ok`. When `marked`, a
+/// table comes first and the host's initial focus (MUI-075) puts the focus
+/// on `host`, which leaves the cursor on the first enabled choice on a
+/// screen marked OK, as the person did not choose it.
+fn form(ok: bool, marked: bool, choices: Vec<Widget>) -> Document {
+    let mut children = vec![entry("host")];
+    if marked {
+        children.insert(
+            0,
+            Widget::Table {
+                id: "files".into(),
+                columns: vec![manyui_core::Column {
+                    header: "Name".into(),
+                    align: manyui_core::Align::Start,
+                }],
+                sort: None,
+                rows: vec![manyui_core::TableRow {
+                    id: "a".into(),
+                    cells: vec!["a".into()],
+                }],
+                window: None,
+                focused: None,
+            },
+        );
+    }
+    children.extend(choices);
+    let root = Widget::Group {
+        id: "root".into(),
+        label: String::new(),
+        children,
+    };
+    let mut document = Document::new("form".into(), "Form".into(), root).unwrap();
+    if marked {
+        document = document.with_initial_focus("host").unwrap();
+    }
+    if ok {
+        document = document.with_ok();
+    }
+    document
+}
+
+fn selects(id: &str) -> Result<RasterOutcome, GateError> {
+    Ok(RasterOutcome::Select(Select {
+        screen_id: "form".into(),
+        choice_id: id.into(),
+    }))
+}
+
+fn nothing() -> Result<RasterOutcome, GateError> {
+    Ok(RasterOutcome::Continue)
+}
+
+/// Whether the accessibility tree selects the choice `id`: exactly when
+/// its radio dot is drawn (KG-07).
+fn marked(renderer: &GraphicalRenderer, id: &str) -> bool {
+    let key = format!("choice:{id}");
+    renderer.accessibility().get(&key).unwrap().selected == Some(true)
+}
+
+fn focus_on(renderer: &GraphicalRenderer, key: &str) {
+    assert_eq!(renderer.accessibility().focus().unwrap().key, key);
+}
+
+/// OK through the pointer: a press focuses it, the next one acts.
+fn press_ok(
+    renderer: &mut GraphicalRenderer,
+    gate: &mut ControllerGate,
+) -> Result<RasterOutcome, GateError> {
+    gate.handle(RasterKey::Point(Target::Ok)).unwrap();
+    present(renderer, gate);
+    gate.handle(RasterKey::Press(Target::Ok))
+}
+
+#[test]
+fn enter_in_a_field_answers_only_a_screen_marked_ok() {
+    for initial in [false, true] {
+        let mut renderer = renderer();
+        let doc = form(
+            false,
+            initial,
+            vec![choice("erase", true), choice("keep", true)],
+        );
+        let mut gate = shown(&mut renderer, doc);
+        focus_on(&renderer, "widget:host");
+        assert!(!marked(&renderer, "erase"), "marked {initial}");
+        assert_eq!(
+            gate.handle(RasterKey::Activate),
+            nothing(),
+            "marked {initial}"
+        );
+        present(&mut renderer, &mut gate);
+        assert_eq!(
+            gate.handle(RasterKey::Activate),
+            nothing(),
+            "marked {initial}"
+        );
+    }
+}
+
+#[test]
+fn enter_in_a_field_and_ok_take_the_first_choice() {
+    for initial in [false, true] {
+        let mut renderer = renderer();
+        let doc = form(
+            true,
+            initial,
+            vec![choice("next", true), choice("back", true)],
+        );
+        let mut gate = shown(&mut renderer, doc.clone());
+        focus_on(&renderer, "widget:host");
+        assert!(marked(&renderer, "next"), "marked {initial}");
+        assert!(!marked(&renderer, "back"), "marked {initial}");
+        assert_eq!(gate.handle(RasterKey::Activate), selects("next"));
+        let mut gate = shown(&mut renderer, doc);
+        assert_eq!(press_ok(&mut renderer, &mut gate), selects("next"));
+        assert!(marked(&renderer, "next"), "marked {initial}");
+    }
+}
+
+#[test]
+fn a_disabled_first_choice_gives_nothing_never_a_later_one() {
+    for initial in [false, true] {
+        for choices in [
+            vec![choice("next", false), choice("back", true)],
+            vec![
+                choice("connect", false),
+                choice("save", true),
+                choice("cancel", true),
+            ],
+        ] {
+            let second = match &choices[1] {
+                Widget::Choice(choice) => choice.id.clone(),
+                _ => unreachable!(),
+            };
+            let mut renderer = renderer();
+            let doc = form(true, initial, choices);
+            let mut gate = shown(&mut renderer, doc.clone());
+            focus_on(&renderer, "widget:host");
+            // The cursor starts on the first enabled choice, which the
+            // person did not choose: not marked, not taken.
+            assert_eq!(gate.focused_choice(), Some(second.as_str()));
+            assert!(!marked(&renderer, &second), "marked {initial}");
+            for _ in 0..2 {
+                assert_eq!(gate.handle(RasterKey::Activate), nothing());
+                present(&mut renderer, &mut gate);
+                assert!(!marked(&renderer, &second));
+            }
+            let mut gate = shown(&mut renderer, doc);
+            assert_eq!(press_ok(&mut renderer, &mut gate), nothing());
+            assert!(!marked(&renderer, &second));
+            present(&mut renderer, &mut gate);
+            assert_eq!(gate.handle(RasterKey::Press(Target::Ok)), nothing());
+        }
+    }
+}
+
+#[test]
+fn an_action_is_never_taken_from_a_field_or_ok() {
+    let mut renderer = renderer();
+    let doc = form(
+        true,
+        false,
+        vec![choice("next", true), choice("other", true)],
+    )
+    .with_action("next")
+    .unwrap();
+    let mut gate = shown(&mut renderer, doc);
+    assert!(!marked(&renderer, "next"));
+    assert_eq!(gate.handle(RasterKey::Activate), nothing());
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.handle(RasterKey::Activate), nothing());
+}
+
+#[test]
+fn a_screen_marked_ok_without_choices_confirms() {
+    for initial in [false, true] {
+        let mut renderer = renderer();
+        let doc = form(true, initial, vec![]);
+        let mut gate = shown(&mut renderer, doc.clone());
+        focus_on(&renderer, "widget:host");
+        assert_eq!(gate.handle(RasterKey::Activate), Ok(RasterOutcome::Confirm));
+        let mut gate = shown(&mut renderer, doc);
+        assert_eq!(
+            press_ok(&mut renderer, &mut gate),
+            Ok(RasterOutcome::Confirm)
+        );
+        // Not marked OK: nothing.
+        let mut gate = shown(&mut renderer, form(false, initial, vec![]));
+        assert_eq!(gate.handle(RasterKey::Activate), nothing());
+    }
+}
+
+#[test]
+fn a_cursor_the_person_moved_answers_one_put_there_by_itself_does_not() {
+    let mut renderer = renderer();
+    let doc = form(
+        true,
+        false,
+        vec![
+            choice("connect", false),
+            choice("save", true),
+            choice("cancel", true),
+        ],
+    );
+    // Tab into the list puts the cursor on its first enabled choice by
+    // itself: back in the entry, Enter takes nothing.
+    let mut gate = shown(&mut renderer, doc.clone());
+    gate.handle(RasterKey::NextZone).unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), Some("save"));
+    gate.handle(RasterKey::PreviousZone).unwrap();
+    present(&mut renderer, &mut gate);
+    focus_on(&renderer, "widget:host");
+    assert!(!marked(&renderer, "save"));
+    assert_eq!(gate.handle(RasterKey::Activate), nothing());
+    // Down to Cancel, on purpose: marked from the entry and from OK, and
+    // taken by both.
+    gate.handle(RasterKey::NextZone).unwrap();
+    gate.handle(RasterKey::Next).unwrap();
+    assert_eq!(gate.focused_choice(), Some("cancel"));
+    gate.handle(RasterKey::PreviousZone).unwrap();
+    present(&mut renderer, &mut gate);
+    focus_on(&renderer, "widget:host");
+    assert!(marked(&renderer, "cancel"));
+    assert_eq!(gate.handle(RasterKey::Activate), selects("cancel"));
+    assert_eq!(press_ok(&mut renderer, &mut gate), selects("cancel"));
+    // A press on a row is on purpose too.
+    let mut gate = shown(&mut renderer, doc);
+    gate.handle(RasterKey::Point(Target::Row(1))).unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(press_ok(&mut renderer, &mut gate), selects("save"));
+}
+
+#[test]
+fn without_a_cursor_the_first_enter_shows_the_first_choice_and_the_next_acts() {
+    let mut renderer = renderer();
+    let doc = form(
+        true,
+        false,
+        vec![choice("next", true), choice("back", true)],
+    );
+    let mut gate = ControllerGate::new_focused(doc, None).unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), None);
+    assert!(!marked(&renderer, "next"));
+    assert_eq!(gate.handle(RasterKey::Activate), nothing());
+    assert_eq!(gate.focused_choice(), Some("next"));
+    // Not presented yet: nothing acts.
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Err(GateError::UnseenFocus)
+    );
+    present(&mut renderer, &mut gate);
+    assert!(marked(&renderer, "next"));
+    assert_eq!(gate.handle(RasterKey::Activate), selects("next"));
+    // The first choice disabled: nothing, and no cursor put anywhere.
+    let doc = form(
+        true,
+        false,
+        vec![choice("next", false), choice("back", true)],
+    );
+    let mut gate = ControllerGate::new_focused(doc, None).unwrap();
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.handle(RasterKey::Activate), nothing());
+    assert_eq!(gate.focused_choice(), None);
+}
+
+#[test]
+fn a_cursor_a_revision_moved_is_shown_before_enter_in_a_field_acts() {
+    let mut renderer = renderer();
+    let at = |revision: u64, back: bool| {
+        form(
+            true,
+            false,
+            vec![choice("next", true), choice("back", back)],
+        )
+        .with_revision(revision)
+    };
+    let mut gate = shown(&mut renderer, at(1, true));
+    // The person chooses Back, then goes back into the entry.
+    gate.handle(RasterKey::NextZone).unwrap();
+    gate.handle(RasterKey::Next).unwrap();
+    gate.handle(RasterKey::PreviousZone).unwrap();
+    present(&mut renderer, &mut gate);
+    assert!(marked(&renderer, "back"));
+    // A revision disables Back: the cursor falls back to Next by itself.
+    gate.replace_document(at(2, false));
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), Some("next"));
+    assert!(!marked(&renderer, "next"));
+    assert_eq!(gate.handle(RasterKey::Activate), nothing());
+    present(&mut renderer, &mut gate);
+    assert!(marked(&renderer, "next"));
+    assert_eq!(gate.handle(RasterKey::Activate), selects("next"));
+}
+
+#[test]
+fn a_first_choice_below_the_fold_is_revealed_before_enter_in_a_field_acts() {
+    let mut renderer = renderer();
+    let mut children: Vec<Widget> = (0..60)
+        .map(|index| Widget::Text {
+            id: format!("line-{index}"),
+            text: format!("Line {index}"),
+        })
+        .collect();
+    children.insert(0, entry("host"));
+    children.push(choice("next", true));
+    let root = Widget::Group {
+        id: "root".into(),
+        label: String::new(),
+        children,
+    };
+    let doc = Document::new("form".into(), "Form".into(), root)
+        .unwrap()
+        .with_ok();
+    let mut gate = shown(&mut renderer, doc);
+    focus_on(&renderer, "widget:host");
+    assert!(renderer.targets().rect(Target::Row(0)).is_none());
+    assert_eq!(gate.handle(RasterKey::Activate), nothing());
+    present(&mut renderer, &mut gate);
+    assert!(renderer.targets().rect(Target::Row(0)).is_some());
+    assert_eq!(gate.handle(RasterKey::Activate), selects("next"));
+}
+
+#[test]
+fn enter_in_a_field_is_held_behind_an_edit_and_then_answers() {
+    let mut renderer = renderer();
+    let at = |revision: u64| form(true, false, vec![choice("next", true)]).with_revision(revision);
+    let mut gate = shown(&mut renderer, at(1));
+    assert!(matches!(
+        gate.handle(RasterKey::Edit(manyui_core::TextEdit::Insert("c".into()))),
+        Ok(RasterOutcome::Entry(_))
+    ));
+    assert_eq!(gate.handle(RasterKey::Activate), nothing());
+    gate.replace_document(at(2));
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.handle(RasterKey::ReleaseHeld), selects("next"));
+}
+
+#[test]
+fn ok_on_a_secret_question_confirms() {
+    // A secret entry is not a zone here (MUI-073 is not implemented): the
+    // host reads its keys and its Enter, and OK still confirms.
+    let mut renderer = renderer();
+    let root = Widget::Group {
+        id: "root".into(),
+        label: String::new(),
+        children: vec![Widget::SecretEntry {
+            id: "passphrase".into(),
+            label: "Passphrase".into(),
+            repeat: None,
+            length: 3,
+            cursor: true,
+        }],
+    };
+    let doc = Document::new("form".into(), "Form".into(), root)
+        .unwrap()
+        .with_ok();
+    let mut gate = shown(&mut renderer, doc);
+    assert_eq!(
+        press_ok(&mut renderer, &mut gate),
+        Ok(RasterOutcome::Confirm)
+    );
+}
+
+/// MUI-048 §4: a pointer press that focuses another target drops the key
+/// held behind an edit; a key that moves nothing, Down in the entry, keeps
+/// it.
+#[test]
+fn a_press_elsewhere_drops_a_held_enter_and_a_key_that_moves_nothing_keeps_it() {
+    let at = |revision: u64| {
+        form(
+            true,
+            false,
+            vec![choice("next", true), choice("erase", true)],
+        )
+        .with_revision(revision)
+    };
+    for (key, expected) in [
+        (RasterKey::Point(Target::Row(1)), nothing()),
+        (RasterKey::Next, selects("next")),
+    ] {
+        let mut renderer = renderer();
+        let mut gate = shown(&mut renderer, at(1));
+        let edit = RasterKey::Edit(manyui_core::TextEdit::Insert("x".into()));
+        assert!(matches!(gate.handle(edit), Ok(RasterOutcome::Entry(_))));
+        assert_eq!(gate.handle(RasterKey::Activate), nothing());
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.handle(key.clone()), nothing(), "{key:?}");
+        gate.replace_document(at(2));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.handle(RasterKey::ReleaseHeld), expected, "{key:?}");
+    }
+}

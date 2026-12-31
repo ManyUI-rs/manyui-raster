@@ -285,6 +285,8 @@ mod collection_tests;
 #[cfg(test)]
 mod drawing_tests;
 #[cfg(test)]
+mod enter_tests;
+#[cfg(test)]
 mod entry_tests;
 #[cfg(test)]
 mod initial_focus_tests;
@@ -790,6 +792,7 @@ impl GraphicalRenderer {
                             .map(str::to_owned),
                         zone: controller.zone(),
                         cursor_moved: controller.cursor_moved(),
+                        cursor_answers: controller.cursor_answers(),
                         canvas: (self.canvas.width(), self.canvas.height()),
                         product: self.look.product.as_deref().filter(|p| !p.is_empty()),
                     });
@@ -1069,6 +1072,7 @@ impl GraphicalRenderer {
                 entry: controller.focused_entry(),
                 scrolls: controller.entry_scrolls(),
                 cursor_moved: controller.cursor_moved(),
+                cursor_answers: controller.cursor_answers(),
                 regions: frame.as_ref(),
             },
             size,

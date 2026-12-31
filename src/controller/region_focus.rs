@@ -550,6 +550,7 @@ impl RasterController {
         };
         if let Some(next) = next {
             self.selected = Some(next);
+            self.choose_cursor();
         }
         self.reveal = true;
         true

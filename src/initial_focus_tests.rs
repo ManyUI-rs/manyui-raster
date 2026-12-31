@@ -665,3 +665,80 @@ fn a_form_marked_ok_keeps_its_cursor_for_enter_and_ok() {
         Ok(RasterOutcome::Continue)
     );
 }
+
+/// A form marked OK: two entries, a table, then Next and Erase.
+fn held_form(revision: u64) -> Document {
+    let root = group(
+        "root",
+        "",
+        vec![
+            entry("host", "Host"),
+            entry("subject", "Subject"),
+            table("disks", &["sda", "sdb"], None),
+            choice("next", "Next"),
+            choice("erase", "Erase"),
+        ],
+    );
+    Document::new("form".into(), "Form".into(), root)
+        .unwrap()
+        .with_revision(revision)
+        .with_ok()
+        .with_initial_focus("host")
+        .unwrap()
+}
+
+/// MUI-048 §4: a focus move by the person drops the key held behind an
+/// edit, so that Enter, pressed as the screen's OK, never acts on what the
+/// focus reached afterwards (Installer's review).
+#[test]
+fn a_focus_move_drops_a_held_enter() {
+    let next = RasterOutcome::Select(Select {
+        screen_id: "form".into(),
+        choice_id: "next".into(),
+    });
+    // The moves, where they lead, and what the release gives.
+    let cases = [
+        (vec![], "widget:host", next),
+        (
+            vec![RasterKey::NextZone],
+            "widget:subject",
+            RasterOutcome::Continue,
+        ),
+        (
+            vec![RasterKey::PreviousZone],
+            "item:disks/sda",
+            RasterOutcome::Continue,
+        ),
+        (
+            vec![RasterKey::NextZone, RasterKey::NextZone, RasterKey::Next],
+            "choice:erase",
+            RasterOutcome::Continue,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (moves, reached, expected) in cases {
+        let mut r = renderer(1024, 768);
+        let mut gate = ControllerGate::new(held_form(1)).unwrap();
+        show(&mut r, &mut gate);
+        let edit = RasterKey::Edit(TextEdit::Insert("x".into()));
+        assert!(matches!(
+            press(&mut r, &mut gate, edit),
+            RasterOutcome::Entry(_)
+        ));
+        assert_eq!(
+            press(&mut r, &mut gate, RasterKey::Activate),
+            RasterOutcome::Continue
+        );
+        for key in moves {
+            assert_eq!(press(&mut r, &mut gate, key), RasterOutcome::Continue);
+        }
+        gate.replace_document(held_form(2));
+        show(&mut r, &mut gate);
+        assert_eq!(focus_key(&r), reached);
+        let released = gate.handle(RasterKey::ReleaseHeld).unwrap();
+        if released != expected {
+            wrong.push((reached, released));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
