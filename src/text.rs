@@ -32,13 +32,17 @@
 //! controls, right-to-left text, bidirectional formatting characters and
 //! missing glyphs, as before MUI-057 (UT-15).
 //!
-//! The caches never hold text: rendered glyphs are keyed by font, glyph
-//! ID and pixel size, and shape plans by font, direction, script and
-//! language.
+//! The glyph and plan caches never hold text: rendered glyphs are keyed by
+//! font, glyph ID and pixel size, and shape plans by font, direction,
+//! script and language. The text-area cache ([`TextEngine::area`]) keeps,
+//! for the last few text areas drawn, their value and each logical line's
+//! wrapped rows, so that an edit reshapes only the lines it changed
+//! (MUI-059 TA-54); it is dropped with the engine.
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use harfrust::{
     BufferFlags, Direction as HbDirection, Language, Script as HbScript, ShapeOptions, ShapePlan,
@@ -176,6 +180,75 @@ pub(crate) struct Run {
     pub rtl: bool,
 }
 
+/// A field prepared for one line ([`TextEngine::prepare`]): what is
+/// drawn, where each caret position starts in it, the caret positions,
+/// and the field's own direction.
+struct Prepared {
+    shown: String,
+    starts: Vec<usize>,
+    boundaries: Vec<u32>,
+    direction: Direction,
+}
+
+/// One row of a text area's logical line, wrapped at its box's width
+/// (MUI-059 TA-52): its glyphs from 0 in visual order, the scalar values
+/// of the line it draws (`start..end`), and each caret stop on it with the
+/// pen's x there from the row's left. A row that wraps has no stop at its
+/// end, which is the next row's start; the last row of a line has one.
+#[derive(Clone, Debug)]
+pub(crate) struct Row {
+    pub line: Line,
+    pub start: u32,
+    pub end: u32,
+    pub carets: Vec<(u32, f32)>,
+}
+
+/// A text area's logical line, wrapped (MUI-059): its rows, its own
+/// direction, the first strong character's of the whole line, else the
+/// screen's (one for every row, so that a row that wraps keeps the
+/// line's order), and its length in scalar values.
+#[derive(Clone, Debug)]
+pub(crate) struct Wrapped {
+    pub rows: Vec<Row>,
+    pub rtl: bool,
+    pub chars: u32,
+}
+
+/// A text area's value as wrapped for one frame (MUI-059): each logical
+/// line, with the scalar value it starts at in the value.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AreaText {
+    pub lines: Vec<(u32, Arc<Wrapped>)>,
+}
+
+/// What a text area's rows depend on besides its value.
+#[derive(Clone, Debug, PartialEq)]
+struct AreaKey {
+    weight: Weight,
+    size: u16,
+    literal: bool,
+    /// The box's room, in pixels, as `f32` bits.
+    width: u32,
+    base: Direction,
+    language: Option<String>,
+    missing: MissingGlyphs,
+    strict: bool,
+}
+
+/// A text area's value and rows as last laid out, by widget ID (MUI-059
+/// TA-54): only the lines that changed since are shaped again.
+struct AreaEntry {
+    id: String,
+    key: AreaKey,
+    value: Arc<str>,
+    /// Each logical line's length in bytes and its rows.
+    lines: Vec<(usize, Arc<Wrapped>)>,
+    used: u64,
+}
+
+/// The most text areas whose rows are kept.
+const AREA_CACHE: usize = 8;
+
 /// Vertical metrics of one size, in whole pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LineMetrics {
@@ -232,6 +305,10 @@ pub(crate) struct TextEngine {
     language: Option<(String, Language)>,
     /// A private draw: text as before MUI-057 (UT-15).
     strict: bool,
+    /// The text areas' rows as last laid out (MUI-059 TA-54).
+    areas: Vec<AreaEntry>,
+    /// The count of text areas laid out, which orders `areas` by use.
+    area_uses: u64,
 }
 
 /// Check strict text, as before MUI-057: a control character, right-to-
@@ -413,6 +490,8 @@ impl TextEngine {
             base: Direction::Ltr,
             language: None,
             strict: false,
+            areas: Vec::new(),
+            area_uses: 0,
         }
     }
 
@@ -570,6 +649,395 @@ impl TextEngine {
         } else {
             self.check_field(text)?;
         }
+        let Prepared {
+            shown,
+            starts,
+            boundaries,
+            direction,
+        } = self.prepare(text, literal);
+        let shaped = self.shape_paragraph(weight, size, &shown);
+        let groups = &shaped.groups;
+        let levels: Vec<Level> = groups.iter().map(|group| group.level).collect();
+        let mut lefts = vec![0.0f32; groups.len()];
+        let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
+        let mut pen = 0.0f32;
+        for index in visual_order(&levels) {
+            let group = &groups[index];
+            lefts[index] = pen;
+            glyphs.extend(
+                shaped.glyphs[group.glyphs.clone()]
+                    .iter()
+                    .map(|glyph| PlacedGlyph {
+                        x: pen + glyph.x,
+                        ..*glyph
+                    }),
+            );
+            pen += group.advance;
+        }
+        // The x of a share of group `index` from its logical start: from
+        // the left in a left-to-right group, from the right otherwise.
+        let edge = |index: usize, share: f32| -> f32 {
+            let group = &groups[index];
+            let along = group.advance * share;
+            if group.level.is_rtl() {
+                lefts[index] + group.advance - along
+            } else {
+                lefts[index] + along
+            }
+        };
+        // A caret stands after the character before it: in the group
+        // holding it, or before the first group when nothing is drawn
+        // before it.
+        let caret = |at: usize| -> f32 {
+            match groups.iter().rposition(|group| group.bytes.start < at) {
+                Some(index) => {
+                    let group = &groups[index];
+                    let done = at.min(group.bytes.end) - group.bytes.start;
+                    edge(index, done as f32 / group.bytes.len().max(1) as f32)
+                }
+                None if groups.is_empty() => 0.0,
+                None => edge(0, 0.0),
+            }
+        };
+        let carets = boundaries
+            .iter()
+            .zip(&starts)
+            .map(|(position, start)| (*position, caret(*start)))
+            .collect();
+        Ok(Run {
+            line: Line { glyphs, width: pen },
+            carets,
+            rtl: direction == Direction::Rtl,
+        })
+    }
+
+    /// A text area's value wrapped in rows no wider than `max_width`
+    /// pixels (MUI-059 TA-52, TA-54), each logical line a field of its
+    /// own as [`Self::wrap`] lays it out. The rows of the area `id` as last
+    /// laid out are kept: the lines before the first byte that changed and
+    /// after the last one, found by common prefix and suffix in O(n), are
+    /// taken again, and only the lines between are shaped. A cluster no
+    /// font draws refuses the value with its offset in the value.
+    pub fn area(
+        &mut self,
+        id: &str,
+        (weight, size): (Weight, u16),
+        value: &Arc<str>,
+        literal: bool,
+        max_width: f32,
+    ) -> Result<AreaText, TextIssue> {
+        let key = AreaKey {
+            weight,
+            size,
+            literal,
+            width: max_width.to_bits(),
+            base: self.base,
+            language: self.language.as_ref().map(|(tag, _)| tag.clone()),
+            missing: self.missing,
+            strict: self.strict,
+        };
+        self.area_uses += 1;
+        let kept = self
+            .areas
+            .iter()
+            .position(|entry| entry.id == id && entry.key == key);
+        let old = kept.map(|at| self.areas.swap_remove(at));
+        let lines = match &old {
+            Some(old) if Arc::ptr_eq(&old.value, value) || *old.value == **value => {
+                old.lines.clone()
+            }
+            _ => self.area_lines(old.as_ref(), (weight, size), value, literal, max_width)?,
+        };
+        let mut text = AreaText {
+            lines: Vec::with_capacity(lines.len()),
+        };
+        let mut start = 0u32;
+        for (_, wrapped) in &lines {
+            text.lines.push((start, Arc::clone(wrapped)));
+            start = start.saturating_add(wrapped.chars + 1);
+        }
+        if self.areas.len() >= AREA_CACHE {
+            if let Some(oldest) = (0..self.areas.len()).min_by_key(|&at| self.areas[at].used) {
+                self.areas.swap_remove(oldest);
+            }
+        }
+        self.areas.push(AreaEntry {
+            id: id.to_owned(),
+            key,
+            value: Arc::clone(value),
+            lines,
+            used: self.area_uses,
+        });
+        Ok(text)
+    }
+
+    /// The logical lines of `value` wrapped, those `old` holds unchanged
+    /// taken from it (TA-54).
+    fn area_lines(
+        &mut self,
+        old: Option<&AreaEntry>,
+        (weight, size): (Weight, u16),
+        value: &str,
+        literal: bool,
+        max_width: f32,
+    ) -> Result<Vec<(usize, Arc<Wrapped>)>, TextIssue> {
+        let new: Vec<&str> = value.split('\n').collect();
+        // The lines of `old` that are the same in `value`: those before
+        // the common prefix's end, with their line feed, and those after
+        // the common suffix's start, with the line feed before them.
+        let (mut before, mut after) = (0usize, 0usize);
+        if let Some(old) = old {
+            let (a, b) = (old.value.as_bytes(), value.as_bytes());
+            let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+            let room = a.len().min(b.len()) - prefix;
+            let suffix = a
+                .iter()
+                .rev()
+                .zip(b.iter().rev())
+                .take(room)
+                .take_while(|(x, y)| x == y)
+                .count();
+            let mut at = 0usize;
+            for (bytes, _) in &old.lines {
+                if at + bytes < prefix {
+                    before += 1;
+                } else {
+                    break;
+                }
+                at += bytes + 1;
+            }
+            let mut end = a.len();
+            for (index, (bytes, _)) in old.lines.iter().enumerate().rev() {
+                let start = end - bytes;
+                if index > 0 && start > a.len() - suffix {
+                    after += 1;
+                } else {
+                    break;
+                }
+                end = start - 1;
+            }
+            let fewest = old.lines.len().min(new.len());
+            before = before.min(fewest);
+            after = after.min(fewest - before);
+        }
+        let mut lines = Vec::with_capacity(new.len());
+        let mut start = 0u32;
+        for (index, line) in new.iter().enumerate() {
+            let reused = old.and_then(|old| {
+                if index < before {
+                    old.lines.get(index)
+                } else if index >= new.len() - after {
+                    old.lines.get(index + old.lines.len() - new.len())
+                } else {
+                    None
+                }
+            });
+            let wrapped = match reused {
+                Some((_, wrapped)) => Arc::clone(wrapped),
+                None => {
+                    let wrapped =
+                        self.wrap(weight, size, line, literal, max_width)
+                            .map_err(|issue| match issue {
+                                TextIssue::Glyph { script, offset } => TextIssue::Glyph {
+                                    script,
+                                    offset: start.saturating_add(offset),
+                                },
+                                other => other,
+                            })?;
+                    Arc::new(wrapped)
+                }
+            };
+            start = start.saturating_add(wrapped.chars + 1);
+            lines.push((line.len(), wrapped));
+        }
+        Ok(lines)
+    }
+
+    /// One logical line of a text area, without line feeds, wrapped in
+    /// rows no wider than `max_width` pixels (MUI-059 TA-52): prepared and
+    /// shaped whole as one field, as a text entry's value is, so that every
+    /// row keeps the line's direction (UT-05), then broken between grapheme
+    /// clusters at UAX #14 opportunities, else between clusters, never
+    /// inside one nor inside a ligature; a cluster wider than a row stands
+    /// alone on its own. Spaces where a line wraps end the row before it,
+    /// undrawn, so that each has a caret stop.
+    pub fn wrap(
+        &mut self,
+        weight: Weight,
+        size: u16,
+        text: &str,
+        literal: bool,
+        max_width: f32,
+    ) -> Result<Wrapped, TextIssue> {
+        if self.strict {
+            check(&self.fonts, weight, text)?;
+        } else {
+            self.check_field(text)?;
+        }
+        let Prepared {
+            shown,
+            starts,
+            boundaries,
+            direction,
+        } = self.prepare(text, literal);
+        let rtl = direction == Direction::Rtl;
+        let chars = boundaries.last().copied().unwrap_or(0);
+        let shaped = self.shape_paragraph(weight, size, &shown);
+        let groups = &shaped.groups;
+        let n = groups.len();
+        let clusters = boundaries.len().saturating_sub(1);
+        // The first group of each cluster, `n` past the last.
+        let mut first = Vec::with_capacity(clusters + 1);
+        let mut g = 0;
+        for &start in &starts[..clusters] {
+            while g < n && groups[g].bytes.start < start {
+                g += 1;
+            }
+            first.push(g);
+        }
+        first.push(n);
+        let advance: Vec<f32> = (0..clusters)
+            .map(|k| {
+                groups[first[k]..first[k + 1].max(first[k])]
+                    .iter()
+                    .map(|group| group.advance)
+                    .sum()
+            })
+            .collect();
+        let space: Vec<bool> = (0..clusters)
+            .map(|k| {
+                let own = &groups[first[k]..first[k + 1].max(first[k])];
+                !own.is_empty() && own.iter().all(|group| group.space)
+            })
+            .collect();
+        // A row may start at cluster `k` unless a group (a ligature) runs
+        // across it.
+        let inside = |k: usize| first[k] > 0 && groups[first[k] - 1].bytes.end > starts[k];
+        let bytes: Vec<usize> = text
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain(std::iter::once(text.len()))
+            .collect();
+        let opportunities: Vec<usize> = linebreaks(text)
+            .filter(|(_, opportunity)| matches!(opportunity, BreakOpportunity::Allowed))
+            .map(|(at, _)| at)
+            .collect();
+        let allowed = |k: usize| {
+            let at = bytes
+                .get(boundaries[k] as usize)
+                .copied()
+                .unwrap_or(text.len());
+            opportunities.binary_search(&at).is_ok() && !inside(k)
+        };
+        let mut xs = Vec::with_capacity(clusters + 1);
+        let mut x = 0.0f32;
+        for width in &advance {
+            xs.push(x);
+            x += width;
+        }
+        xs.push(x);
+        let mut lefts = vec![0.0f32; n];
+        let mut rows = Vec::new();
+        let mut start = 0usize;
+        loop {
+            let mut end = start;
+            let mut last_break = None;
+            let mut ink_end = xs[start];
+            while end < clusters {
+                if end > start && allowed(end) {
+                    last_break = Some(end);
+                }
+                let next_ink = if space[end] {
+                    ink_end
+                } else {
+                    xs[end] + advance[end]
+                };
+                if end > start && next_ink - xs[start] > max_width {
+                    break;
+                }
+                ink_end = next_ink;
+                end += 1;
+            }
+            let cut = if end == clusters {
+                clusters
+            } else {
+                last_break
+                    .or_else(|| (start + 1..=end).rev().find(|&k| !inside(k)))
+                    .or_else(|| (end + 1..clusters).find(|&k| !inside(k)))
+                    .unwrap_or(clusters)
+            };
+            let (from, to) = (first[start], first[cut].max(first[start]));
+            let row = &groups[from..to];
+            // Trailing spaces are not drawn: their stops follow the line's
+            // end in its direction.
+            let ink = row
+                .iter()
+                .rposition(|group| !group.space)
+                .map_or(from, |index| from + index + 1);
+            let levels: Vec<Level> = groups[from..ink].iter().map(|group| group.level).collect();
+            let mut pen = 0.0f32;
+            for index in visual_order(&levels) {
+                lefts[from + index] = pen;
+                pen += groups[from + index].advance;
+            }
+            let mut beyond = 0.0f32;
+            for index in ink..to {
+                let width = groups[index].advance;
+                lefts[index] = if rtl { -beyond - width } else { pen + beyond };
+                beyond += width;
+            }
+            let edge = |index: usize, share: f32| -> f32 {
+                let group = &groups[index];
+                let along = group.advance * share;
+                if group.level.is_rtl() {
+                    lefts[index] + group.advance - along
+                } else {
+                    lefts[index] + along
+                }
+            };
+            let caret = |at: usize| -> f32 {
+                match row.iter().rposition(|group| group.bytes.start < at) {
+                    Some(offset) => {
+                        let index = from + offset;
+                        let group = &groups[index];
+                        let done = at.min(group.bytes.end) - group.bytes.start;
+                        edge(index, done as f32 / group.bytes.len().max(1) as f32)
+                    }
+                    None if row.is_empty() => {
+                        if rtl {
+                            0.0
+                        } else {
+                            pen
+                        }
+                    }
+                    None => edge(from, 0.0),
+                }
+            };
+            let last = cut == clusters;
+            let stops = if last { cut + 1 } else { cut };
+            let carets = (start..stops)
+                .map(|k| (boundaries[k], caret(starts[k])))
+                .collect();
+            rows.push(Row {
+                line: line(&groups[from..to], &shaped.glyphs),
+                start: boundaries[start],
+                end: boundaries[cut],
+                carets,
+            });
+            if last {
+                break;
+            }
+            start = cut;
+        }
+        Ok(Wrapped { rows, rtl, chars })
+    }
+
+    /// A text entry's value or a text area's logical line as one field
+    /// drawn on one line (MUI-048, MUI-059): its controls escaped, its
+    /// formatting characters applied (escaped too when `literal`, UT-13),
+    /// in an isolate of its first-strong direction, else the screen's;
+    /// with where each caret position starts in what is drawn.
+    fn prepare(&self, text: &str, literal: bool) -> Prepared {
         let boundaries = manyui_core::entry_boundaries(text);
         let bytes: Vec<usize> = text
             .char_indices()
@@ -630,60 +1098,12 @@ impl TextEngine {
         for _ in 0..=open {
             shown.push(PDI);
         }
-        let shaped = self.shape_paragraph(weight, size, &shown);
-        let groups = &shaped.groups;
-        let levels: Vec<Level> = groups.iter().map(|group| group.level).collect();
-        let mut lefts = vec![0.0f32; groups.len()];
-        let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
-        let mut pen = 0.0f32;
-        for index in visual_order(&levels) {
-            let group = &groups[index];
-            lefts[index] = pen;
-            glyphs.extend(
-                shaped.glyphs[group.glyphs.clone()]
-                    .iter()
-                    .map(|glyph| PlacedGlyph {
-                        x: pen + glyph.x,
-                        ..*glyph
-                    }),
-            );
-            pen += group.advance;
+        Prepared {
+            shown,
+            starts,
+            boundaries,
+            direction,
         }
-        // The x of a share of group `index` from its logical start: from
-        // the left in a left-to-right group, from the right otherwise.
-        let edge = |index: usize, share: f32| -> f32 {
-            let group = &groups[index];
-            let along = group.advance * share;
-            if group.level.is_rtl() {
-                lefts[index] + group.advance - along
-            } else {
-                lefts[index] + along
-            }
-        };
-        // A caret stands after the character before it: in the group
-        // holding it, or before the first group when nothing is drawn
-        // before it.
-        let caret = |at: usize| -> f32 {
-            match groups.iter().rposition(|group| group.bytes.start < at) {
-                Some(index) => {
-                    let group = &groups[index];
-                    let done = at.min(group.bytes.end) - group.bytes.start;
-                    edge(index, done as f32 / group.bytes.len().max(1) as f32)
-                }
-                None if groups.is_empty() => 0.0,
-                None => edge(0, 0.0),
-            }
-        };
-        let carets = boundaries
-            .iter()
-            .zip(&starts)
-            .map(|(position, start)| (*position, caret(*start)))
-            .collect();
-        Ok(Run {
-            line: Line { glyphs, width: pen },
-            carets,
-            rtl: direction == Direction::Rtl,
-        })
     }
 
     /// One paragraph, without line feeds, shaped: levels, scripts, fonts,

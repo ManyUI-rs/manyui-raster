@@ -122,6 +122,8 @@ fn typing_in_a_text_entry_gives_entry_intents() {
         ),
         // A pasted line break becomes a space; other controls go.
         (insert("a\r\nb\u{7}"), TextEdit::Insert("a b".into())),
+        // A pasted TAB becomes one space (the owner, 2026-12-31).
+        (insert("name\tsize"), TextEdit::Insert("name size".into())),
         // Right-to-left text is typed since MUI-057 (UT-06).
         (insert("\u{5D0}"), TextEdit::Insert("\u{5D0}".into())),
     ] {

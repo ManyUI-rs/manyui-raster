@@ -199,6 +199,7 @@ impl Builder<'_, '_> {
             id: id.to_owned(),
             scroll: offset,
             caret,
+            rows: 0,
         });
         let text_x = if mirrored {
             x + w - m.unit + offset - width
@@ -252,7 +253,12 @@ impl Builder<'_, '_> {
                 content: !self.in_footer,
                 pane: self.pane,
             });
-            self.entry_hits.push(EntryHit { entry, carets });
+            self.entry_hits.push(EntryHit {
+                entry,
+                carets,
+                rows: Vec::new(),
+                pane: self.pane,
+            });
         }
         self.y += h;
         Ok(())
@@ -261,7 +267,7 @@ impl Builder<'_, '_> {
     /// The error under the box, with the warning prefix so that it does
     /// not rely on colour, in the error colour where it reads as text, else
     /// in the text colour.
-    fn entry_error(&mut self, error: &str) -> Result<(), DrawError> {
+    pub(super) fn entry_error(&mut self, error: &str) -> Result<(), DrawError> {
         let (m, s, labels) = (self.m, self.s, self.labels);
         let text = if labels.warning.is_empty() {
             error.to_owned()
@@ -358,6 +364,10 @@ mod tests {
             scrolls: &[],
             entry_scrolls: Vec::new(),
             entry_hits: Vec::new(),
+            area_heights: Vec::new(),
+            areas: Vec::new(),
+            area_moves: None,
+            area_goal: None,
             pane: 0,
             cursor_pane: 0,
             marked: None,

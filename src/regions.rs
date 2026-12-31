@@ -192,7 +192,9 @@ pub(crate) fn pinned(document: &Document, group: &Widget) -> bool {
             return true;
         }
         match widget {
-            Widget::Warning { .. } | Widget::TextEntry { error: Some(_), .. } => return true,
+            Widget::Warning { .. }
+            | Widget::TextEntry { error: Some(_), .. }
+            | Widget::TextArea { error: Some(_), .. } => return true,
             Widget::Status {
                 tone: StatusTone::Critical,
                 ..
