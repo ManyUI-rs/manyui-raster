@@ -230,6 +230,9 @@ impl RasterController {
         offsets: impl Iterator<Item = (usize, u32)>,
     ) {
         if !self.has_regions() {
+            // A screen without regions shows its focus with every frame:
+            // the host's initial focus may act from now on (MUI-075 IF-19).
+            self.regions.unrevealed = false;
             return;
         }
         for (region, offset) in offsets {
@@ -252,6 +255,47 @@ impl RasterController {
             }
         }
         self.regions.drawn = drawn;
+    }
+
+    /// A new screen starts on the host's initial focus (MUI-075): the
+    /// region holding it is the active one, and LR-19's memory starts with
+    /// it as that region's last zone, the footer's for a zone of the
+    /// footer, the other regions' empty (IF-17); the frame shows that
+    /// region, one at a time too (IF-16, LR-21). Arriving there acts on
+    /// nothing: only moves act until a frame has drawn it, on a screen
+    /// without regions too (IF-19, LR-20).
+    pub(super) fn start_on_mark(&mut self, document: &Document) {
+        self.regions.unrevealed = true;
+        if !self.has_regions() {
+            return;
+        }
+        let ordered = regions::ordered(document);
+        if let Some(region) = self.focus_region(document, &ordered) {
+            self.remember(region);
+        }
+    }
+
+    /// The keys that act while the focus is where no frame has drawn it
+    /// (LR-20, IF-19): F6, Tab, Cancel and Interrupt move or leave, a
+    /// press only focuses; `None` for a key that keeps its meaning.
+    fn unrevealed_key(&mut self, document: &Document, key: &RasterKey) -> Option<RasterOutcome> {
+        if !self.regions.unrevealed {
+            return None;
+        }
+        match key {
+            RasterKey::NextRegion
+            | RasterKey::PreviousRegion
+            | RasterKey::NextZone
+            | RasterKey::PreviousZone
+            | RasterKey::Cancel
+            | RasterKey::Interrupt
+            | RasterKey::Point(_) => None,
+            RasterKey::Press(target) => Some(
+                self.point(document, *target)
+                    .unwrap_or(RasterOutcome::Continue),
+            ),
+            _ => Some(RasterOutcome::Continue),
+        }
     }
 
     /// Where the focus is: the region shown read-only, or that of a
@@ -836,6 +880,10 @@ impl RasterController {
             return Some(self.split_move(document, *movement));
         }
         if !self.has_regions() {
+            // The host's initial focus, before a frame has drawn it (IF-19).
+            if let Some(outcome) = self.unrevealed_key(document, key) {
+                return Some(outcome);
+            }
             // F6 does nothing on a screen without regions.
             let region = matches!(key, RasterKey::NextRegion | RasterKey::PreviousRegion);
             return region.then_some(RasterOutcome::Continue);
@@ -855,23 +903,10 @@ impl RasterController {
             }
             _ => {}
         }
-        if self.regions.unrevealed {
-            // Moved into a region no frame has drawn yet: only moves act,
-            // and a press only focuses (LR-20).
-            match key {
-                RasterKey::NextRegion
-                | RasterKey::PreviousRegion
-                | RasterKey::NextZone
-                | RasterKey::PreviousZone
-                | RasterKey::Point(_) => {}
-                RasterKey::Press(target) => {
-                    return Some(
-                        self.point(document, *target)
-                            .unwrap_or(RasterOutcome::Continue),
-                    );
-                }
-                _ => return Some(RasterOutcome::Continue),
-            }
+        // Moved into a region no frame has drawn yet: only moves act, and a
+        // press only focuses (LR-20).
+        if let Some(outcome) = self.unrevealed_key(document, key) {
+            return Some(outcome);
         }
         match self.zone {
             Zone::Region(shown) => return Some(self.viewing_key(document, shown, key)),

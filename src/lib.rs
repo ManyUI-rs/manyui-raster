@@ -287,6 +287,8 @@ mod drawing_tests;
 #[cfg(test)]
 mod entry_tests;
 #[cfg(test)]
+mod initial_focus_tests;
+#[cfg(test)]
 mod instrument_tests;
 #[cfg(test)]
 mod menu_tests;

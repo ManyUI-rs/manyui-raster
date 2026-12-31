@@ -156,7 +156,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "manyui-cli"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=e1687ecb405fc32247ed62a06b1695f871d8c373#e1687ecb405fc32247ed62a06b1695f871d8c373"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=3a349432255b1a18e64b199a30d2b68fbd6b7a98#3a349432255b1a18e64b199a30d2b68fbd6b7a98"
 dependencies = [
  "manyui-core",
  "unicode-bidi",
@@ -166,7 +166,7 @@ dependencies = [
 [[package]]
 name = "manyui-core"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=e1687ecb405fc32247ed62a06b1695f871d8c373#e1687ecb405fc32247ed62a06b1695f871d8c373"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=3a349432255b1a18e64b199a30d2b68fbd6b7a98#3a349432255b1a18e64b199a30d2b68fbd6b7a98"
 dependencies = [
  "unicode-bidi",
  "unicode-segmentation",
@@ -176,7 +176,7 @@ dependencies = [
 [[package]]
 name = "manyui-gate"
 version = "0.1.0"
-source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=e1687ecb405fc32247ed62a06b1695f871d8c373#e1687ecb405fc32247ed62a06b1695f871d8c373"
+source = "git+https://github.com/ManyUI-rs/manyui-rs.git?rev=3a349432255b1a18e64b199a30d2b68fbd6b7a98#3a349432255b1a18e64b199a30d2b68fbd6b7a98"
 dependencies = [
  "manyui-core",
 ]

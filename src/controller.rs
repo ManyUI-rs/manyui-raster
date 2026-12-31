@@ -186,10 +186,31 @@
 //! that arrives with that revision gives nothing, and the next frame says
 //! why, once (`Labels::menu_closed`), to assistive technology too.
 //!
+//! # Initial focus (MUI-075)
+//!
+//! A document may name the zone a new screen starts in
+//! (`Document::with_initial_focus`): [`RasterController::new`], which the
+//! gate calls for its first document and for every document with another
+//! screen ID, puts the focus there before `Document::first_focus` and its
+//! own first focus (IF-11, IF-13). A tree or table keeps its `focused` row;
+//! a choice becomes the list's cursor, so that a mark on Back or a safe
+//! choice keeps the cursor off a destructive first choice, and a mark on
+//! any other zone leaves the list without a cursor, as the host's `None`
+//! did before the mark, so that Enter in a marked entry selects nothing
+//! (IF-14, IF-20). The region
+//! holding it is the active one and is drawn, one at a time too, and
+//! LR-19's memory starts with it (IF-16, IF-17); the first frame opens at
+//! the top, as on any new screen (IF-18). Arriving there gives nothing,
+//! and only F6, Tab, a press, Cancel and Interrupt act until a frame has
+//! drawn it (IF-19). A revision of the screen on display never moves the
+//! focus to the mark, changed, removed or kept (IF-12). A document without
+//! the mark starts as before.
+//!
 //! # Layout regions (MUI-070 §5, §6)
 //!
 //! On a screen with regions the focus starts in `Main`'s first zone
-//! (`Document::first_focus`, LR-17). [`RasterKey::NextRegion`] (F6) and
+//! (`Document::first_focus`, LR-17), unless the document names an initial
+//! focus. [`RasterKey::NextRegion`] (F6) and
 //! [`RasterKey::PreviousRegion`] (Shift+F6) move it to the next, or
 //! previous, region that has a focus zone, in document order, the footer
 //! (with OK and Back) last, wrapping around, to the zone that last had the
@@ -872,13 +893,6 @@ pub struct RasterController {
     /// entry was lost: losing it marks the cursor moved, so that Enter
     /// first confirms it, and giving it back restores this.
     kept_moved: bool,
-    /// The row a person's `need` asked for, reached by the revision that
-    /// answered it (MUI-026, MUI-027): its tree or table and its item,
-    /// to tell the host with a select once a frame has shown it. Ended by
-    /// any move of that list's focus. When `ListFocus::reached()` comes to
-    /// `manyui-core`, this, [`reached`], its clearing in `handle` and the
-    /// host's check in `tell_reached` become calls to it.
-    reached: Option<(usize, String)>,
     /// A wheel step past the rows a windowed tree or table holds asked for
     /// more (MUI-026): where the scroll goes on once they arrive.
     anchor: Option<Anchor>,
@@ -978,27 +992,6 @@ pub(crate) fn window_of(widget: &Widget) -> Option<(u64, u64, u64)> {
     })
 }
 
-/// The row a `need` asked for at `target`, when `list`, just rebased on
-/// `document`, went there (MUI-027: the target found by absolute position,
-/// the last row if the total shrank below it) and the host's `focused` is
-/// not that row already: the host does not know it yet. `None` while it
-/// still waits, or when the host's `focused` took the focus elsewhere.
-///
-/// `ListFocus::rebase` says nothing of it; this reads it from the outside.
-fn reached(document: &Document, list: &ListFocus, target: u64) -> Option<String> {
-    if list.pending().is_some() {
-        return None;
-    }
-    let widget = collections(document)
-        .into_iter()
-        .find(|widget| widget.id() == list.widget())?;
-    let (_, _, total) = window_of(widget)?;
-    let item = list.focused_item()?;
-    (list.position() == Some(target.min(total.saturating_sub(1)))
-        && host_focused(widget) != Some(item))
-    .then(|| item.to_owned())
-}
-
 /// The host's `focused` row of a tree or table (MUI-024).
 fn host_focused(widget: &Widget) -> Option<&str> {
     match widget {
@@ -1067,16 +1060,10 @@ impl RasterController {
             self.revision = document.revision();
             self.edits_in_flight = self.edits_in_flight.saturating_sub(1);
             let before = self.focused_item_owned();
-            for (c, collection) in self.collections.iter_mut().enumerate() {
-                let Collection::List(list) = collection else {
-                    collection.rebase(document);
-                    continue;
-                };
-                let asked = list.pending();
-                list.rebase(document);
-                if let Some(item) = asked.and_then(|target| reached(document, list, target)) {
-                    self.reached = Some((c, item));
-                }
+            // A row a person's `need` reached is the core's
+            // `ListFocus::reached`, told by `tell_reached` (MUI-026).
+            for collection in &mut self.collections {
+                collection.rebase(document);
             }
             self.in_view = false;
             if self.focused_item_owned() != before {
@@ -1399,24 +1386,37 @@ impl RasterController {
     /// select of a key's move is. Given by [`Self::release`], which a host
     /// calls after each new revision is presented.
     fn tell_reached(&mut self, document: &Document) -> RasterOutcome {
-        let Some((c, item)) = self.reached.clone() else {
+        let focused = match self.zone {
+            Zone::Collection(c) => Some(c),
+            _ => None,
+        };
+        // The core keeps the row reached, and ends it with any move of
+        // that list's focus and with a host's `focused` naming it or moving
+        // the focus (`ListFocus::reached`). A tree or table without the
+        // focus is never told: the person left it.
+        for (c, collection) in self.collections.iter_mut().enumerate() {
+            if let Collection::List(list) = collection {
+                if Some(c) != focused {
+                    list.take_reached();
+                }
+            }
+        }
+        let Some(c) = focused else {
             return RasterOutcome::Continue;
         };
-        let Some(Collection::List(list)) = self.collections.get(c) else {
-            self.reached = None;
+        let Some(Collection::List(list)) = self.collections.get_mut(c) else {
+            return RasterOutcome::Continue;
+        };
+        let Some(item) = list.reached().map(str::to_owned) else {
             return RasterOutcome::Continue;
         };
         let host = collections(document)
             .into_iter()
             .find(|widget| widget.id() == list.widget())
             .and_then(host_focused);
-        if self.zone != Zone::Collection(c)
-            || list.focused_item() != Some(item.as_str())
-            || host == Some(item.as_str())
-        {
-            // The person moved on, and their own key told the host; or
-            // the host says it already.
-            self.reached = None;
+        if host == Some(item.as_str()) {
+            // The host says it already.
+            list.take_reached();
             return RasterOutcome::Continue;
         }
         let widget = list.widget().to_owned();
@@ -1428,7 +1428,7 @@ impl RasterController {
             // Not shown yet: told once a frame shows it.
             return RasterOutcome::Continue;
         }
-        self.reached = None;
+        list.take_reached();
         let intent = ItemIntent {
             screen_id: document.screen_id().to_owned(),
             revision: document.revision(),
@@ -2324,22 +2324,38 @@ impl Controller for RasterController {
         } else {
             Zone::Choices
         };
-        // On a screen with regions, in `Main`'s first zone, not in the
-        // region that comes first, such as a path bar (MUI-070 LR-17).
-        if let Some(first) = document.first_focus() {
+        // The host's initial focus, the zone of a new screen (MUI-075
+        // IF-11, IF-27), as in the text console; else, on a screen with
+        // regions, `Main`'s first zone, not the region that comes first,
+        // such as a path bar (MUI-070 LR-17). Within a tree or table, the
+        // row stays its `focused`; the frame shows the region that holds
+        // it (IF-16).
+        let marked = document.initial_focus();
+        for first in marked.into_iter().chain(document.first_focus()) {
             let collection = collections.iter().position(|c| c.widget() == first);
             let entry = entries.iter().position(|entry| entry.id == first);
             let choice = screen
                 .choices
                 .iter()
                 .position(|choice| choice.id == first && choice.enabled);
+            // A mark on another zone than a choice leaves the list without
+            // a cursor, as the host's `None` did before the mark: Enter in a
+            // marked entry never selects the first choice, which may be a
+            // destructive one (IF-14, IF-20), and Tab into the list puts
+            // the cursor on its first choice as the person's own move.
+            if (collection.is_some() || entry.is_some()) && marked == Some(first) {
+                selected = None;
+            }
             if let Some(index) = collection {
                 zone = Zone::Collection(index);
+                break;
             } else if let Some(at) = entry {
                 zone = Zone::Entry(at);
+                break;
             } else if let Some(index) = choice {
                 zone = Zone::Choices;
                 selected = Some(index);
+                break;
             }
         }
         let mut controller = Self {
@@ -2374,10 +2390,12 @@ impl Controller for RasterController {
             regions: RegionState::new(document),
             kept_entry: None,
             kept_moved: false,
-            reached: None,
             anchor: None,
             row_edges: Vec::new(),
         };
+        if marked.is_some() {
+            controller.start_on_mark(document);
+        }
         controller.sync_index(document);
         controller
     }
@@ -2445,21 +2463,12 @@ impl Controller for RasterController {
             self.anchor = None;
         }
         let focus = (self.zone, self.selected);
-        let reached_on = |controller: &Self| {
-            let (c, _) = controller.reached.as_ref()?;
-            controller.collections.get(*c)?.item().map(str::to_owned)
-        };
-        let row = reached_on(self);
         let outcome = self.handle_key(document, key);
         if (self.zone, self.selected) != focus || (unconfirmed && !self.cursor_moved) {
             // The person moved the focus, or confirmed the cursor: the entry
             // a revision took away is not given back, nor routed as
             // (MUI-027).
             self.kept_entry = None;
-        }
-        if reached_on(self) != row {
-            // The person moved that list's focus: their key told the host.
-            self.reached = None;
         }
         self.sync_index(document);
         if matches!(outcome, RasterOutcome::Entry(_)) && document.revision().is_some() {
