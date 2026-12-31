@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### `manyui-rs` main `4cedf12` (`enter-needs-ok`)
+
+`manyui-core`, `manyui-gate` and `manyui-cli` are pinned to `manyui-rs` main `4cedf12`, which merges the core's own `enter-needs-ok` (MUI-052, MUI-048: Enter in a field answers only a screen marked OK, a focus move drops a held Enter, the TUI pages to a first choice out of view), so that a host depending on this crate and on the core holds one `manyui-core`. No code or golden image changes; `Cargo.lock` changes only in the pinned revision.
+
 ### Fix: a focus move drops a held Enter (MUI-048 §4)
 
 From Installer's review: `release()` (and `RasterKey::ReleaseHeld`) replayed the key held behind an edit in whatever zone had the focus then, so Enter pressed in an entry as the screen's OK came out, after Shift+Tab to a table, as the activation of its focused row, or, after Tab, Tab and Down, as the selection of a later choice, on the current revision. A focus move by the person (Tab, Shift+Tab, F6, an arrow that moves the cursor or the focused row, a press that focuses another target) now drops it, as an edit does; a key that moves nothing (Down in an entry) keeps it. Tests: Installer's `a_focus_move_drops_a_held_enter` (no move: Next; Tab to the second entry, Shift+Tab to the table, Tab, Tab, Down to Erase: nothing), a press on a row drops it, Down in the entry keeps it; an edit still drops it.
