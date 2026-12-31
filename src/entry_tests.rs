@@ -66,10 +66,10 @@ fn group(id: &str, children: Vec<Widget>) -> Document {
     Document::new(id.into(), "Form".into(), root).unwrap()
 }
 
-/// A form at this revision: a text entry, then OK.
+/// A form at this revision, marked OK: a text entry, then OK.
 fn form(revision: u64, value: &str) -> Document {
     let children = vec![entry("host", value, true), choice("ok")];
-    group("form", children).with_revision(revision)
+    group("form", children).with_revision(revision).with_ok()
 }
 
 fn insert(text: &str) -> RasterKey {
@@ -248,7 +248,7 @@ fn a_held_key_is_dropped_when_not_released_or_on_another_screen() {
 #[test]
 fn without_revisions_nothing_is_held() {
     let children = vec![entry("host", "ab", true), choice("ok")];
-    let doc = group("form", children);
+    let doc = group("form", children).with_ok();
     let mut c = RasterController::new(&doc);
     assert_eq!(
         c.handle(&doc, insert("c")),

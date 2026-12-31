@@ -1092,6 +1092,8 @@ fn pair(revision: u64, name: Option<bool>, actions: bool) -> Document {
 #[test]
 fn enter_after_a_lost_entry_first_confirms_the_cursor() {
     let mut r = renderer();
+    // Marked OK, so that Enter in the entry answers the screen (MUI-052).
+    let pair = |revision, name, actions| pair(revision, name, actions).with_ok();
     for actions in [true, false] {
         let mut gate = shown(&mut r, pair(1, Some(true), actions));
         let expected = if actions {
@@ -1208,8 +1210,8 @@ fn through_the_gate_a_lost_entry_keeps_a_letter_alone_from_acting() {
     assert_eq!(outcome, Ok(select("help")));
 }
 
-/// A form with the text entry `name` and the options `a` and `b`, each
-/// enabled or not.
+/// A form marked OK with the text entry `name`, enabled or not, and the
+/// options `b`, its first choice, and `a`, enabled or not.
 fn options(revision: u64, name: bool, a: bool) -> Document {
     let mut widget = entry("name");
     if let Widget::TextEntry { enabled, .. } = &mut widget {
@@ -1219,13 +1221,17 @@ fn options(revision: u64, name: bool, a: bool) -> Document {
     if let Widget::Choice(choice) = &mut first {
         choice.enabled = a;
     }
-    screen(vec![widget, first, choice("b")]).with_revision(revision)
+    screen(vec![widget, choice("b"), first])
+        .with_revision(revision)
+        .with_ok()
 }
 
 /// KG-08d across a lost entry (Installer's review): a revision that moves
 /// the cursor while the entry is lost is remembered when the entry is
 /// given back, so that Enter there first confirms the cursor, as it does
-/// when the entry was never lost.
+/// when the entry was never lost. The host's focus puts the cursor on `a`;
+/// the revision moves it to `b`, the first choice, which Enter in the
+/// entry answers with (MUI-052).
 #[test]
 fn a_cursor_moved_while_the_entry_is_lost_stays_moved() {
     let mut r = renderer();
@@ -1238,7 +1244,8 @@ fn a_cursor_moved_while_the_entry_is_lost_stays_moved() {
         &[(false, false), (true, false)],
     ];
     for steps in cases {
-        let mut gate = shown(&mut r, options(1, true, true));
+        let mut gate = ControllerGate::new_focused(options(1, true, true), Some("a")).unwrap();
+        present(&mut r, &mut gate);
         assert_eq!(gate.focused_choice(), Some("a"));
         for (revision, (name, a)) in (2..).zip(steps.iter().copied()) {
             gate.replace_document(options(revision, name, a));

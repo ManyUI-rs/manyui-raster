@@ -346,6 +346,7 @@ mod tests {
             collection: 0,
             item_focus: None,
             cursor_moved: false,
+            cursor_answers: false,
             cursor_row: None,
             row_height: None,
             tiles_h: 0,

@@ -28,11 +28,25 @@
 //! A screen marked `with_back()` gets a Back button, and one marked
 //! `with_ok()` without actions of its own (MUI-051) gets an OK button.
 //! They are not choices of the document: Back does what Escape does
-//! ([`RasterOutcome::Cancel`]); OK does what Enter does on the list, the
-//! selection of the selected choice, or [`RasterOutcome::Confirm`] on a
-//! screen without choices. The selected choice and the focus are kept
-//! apart: in the list they move together; Tab moves the focus to the
-//! buttons (Back, then OK) and the selection stays.
+//! ([`RasterOutcome::Cancel`]); OK does what Enter in a text entry does,
+//! and only on such a screen: the selection of the screen's answer, or
+//! [`RasterOutcome::Confirm`] on a screen without choices. The selected
+//! choice and the focus are kept apart: in the list they move together;
+//! Tab moves the focus to the buttons (Back, then OK) and the selection
+//! stays.
+//!
+//! The answer of OK and of Enter in a text entry (MUI-052, the owner,
+//! 2026-12-31) is the screen's first choice, only when it is enabled and
+//! not an action, and otherwise nothing: never a later choice. The list's
+//! cursor answers instead only when the person put it there on purpose
+//! (an arrow or a press on its row, the host's focus for the person's key
+//! or whenever it moves the cursor, a revision's confirmed first, or its
+//! initial focus on a choice); a cursor this controller put there by
+//! itself, on a new screen, on the fallback of a revision or on Tab into
+//! the list, does not. With no cursor that answers and an enabled first
+//! choice, the first Enter or OK puts the cursor on that choice and shows
+//! it, and the next one acts (KG-08d). The owner confirmed this reading of
+//! a cursor on 2026-12-31: [`answers`] holds it.
 //!
 //! # Show, then act (KG-08a, KG-08c, KG-08d)
 //!
@@ -86,7 +100,8 @@
 //! with a new revision of the screen. [`RasterKey::Edit`] inserts committed
 //! text, deletes or moves the caret; Left, Right, Top and Bottom move the
 //! caret by grapheme cluster, to the start and to the end; `ZoomOut`
-//! (Backspace) deletes back; Activate is the screen's Enter. A press in an
+//! (Backspace) deletes back; Activate is the screen's Enter, only on a
+//! screen marked `with_ok()`, as OK (above). A press in an
 //! entry's box ([`Target::Entry`]) focuses it and puts the caret at the
 //! nearest grapheme-cluster boundary.
 //!
@@ -95,7 +110,10 @@
 //! that would act on a value the person has not seen are held, as in the
 //! text console: Activate, `ZoomOut` outside an entry, a press that acts,
 //! and the shortcuts and standard commands' keys. Only the latest is
-//! kept; an edit drops it, and [`RasterController::release`] or
+//! kept; an edit drops it, and so does a focus move by the person (Tab,
+//! F6, an arrow that moves the cursor or the focused row, a press that
+//! focuses elsewhere), so that it never acts on where the focus went;
+//! [`RasterController::release`] or
 //! [`RasterKey::ReleaseHeld`] gives it once every answer has arrived.
 //! Cancel and Interrupt are never held. Without revisions nothing is held.
 //!
@@ -841,6 +859,12 @@ pub struct RasterController {
     /// then only confirms where it went, and the dot is not drawn until
     /// then (KG-08d, the owner, 2026-12-26).
     cursor_moved: bool,
+    /// The choice, by ID, that the person put the list's cursor on on
+    /// purpose: an arrow or a press on its row, or the host's focus for
+    /// the person's key or its initial focus on it. While the cursor is on
+    /// it, OK and Enter in a text entry take it ([`answers`]); a cursor
+    /// this controller put elsewhere by itself does not answer.
+    chosen_cursor: Option<String>,
     /// The enabled text entries, body then footer, in document order.
     entries: Vec<EntryFocus>,
     /// Each text entry's scroll as the last frame laid out with this state
@@ -935,22 +959,43 @@ struct Anchor {
 
 /// Whether Enter or OK in `zone` acts on the list's cursor `cursor`, a
 /// choice ID of `document`: in the list always; on OK and in a text entry,
-/// where Enter is the screen's, only when the cursor is an option, since an
-/// action (MUI-051) acts only from the list itself; from Back, or a tree,
-/// table or tiles, never. Never either while `moved`: a revision moved the
-/// cursor there and no key of the person's has acknowledged it, so that
-/// Enter or OK only confirms it (KG-08d). The one rule for what activation
-/// picks, for the radio dot that marks the cursor and for the
-/// accessibility tree's selected row, so that the three agree (the owner,
-/// 2026-12-26). A cursor not drawn whole in view is still picked: Enter or
-/// OK scrolls to it first (KG-08a), and its dot is drawn where it is.
-pub(crate) fn picks_cursor(document: &Document, zone: Zone, cursor: &str, moved: bool) -> bool {
+/// where Enter is the screen's, only on a screen marked OK, when the cursor
+/// is the screen's answer (`answers`, from [`answers`]) and is an option,
+/// since an action (MUI-051) acts only from the list itself; from Back, or a tree, table or tiles,
+/// never. Never either while `moved`: a revision moved the cursor there
+/// and no key of the person's has acknowledged it, so that Enter or OK
+/// only confirms it (KG-08d). The one rule for what activation picks, for
+/// the radio dot that marks the cursor and for the accessibility tree's
+/// selected row, so that the three agree (the owner, 2026-12-26). A cursor
+/// not drawn whole in view is still picked: Enter or OK scrolls to it
+/// first (KG-08a), and its dot is drawn where it is.
+pub(crate) fn picks_cursor(
+    document: &Document,
+    zone: Zone,
+    cursor: &str,
+    moved: bool,
+    answers: bool,
+) -> bool {
     !moved
         && match zone {
             Zone::Choices => true,
-            Zone::Ok | Zone::Entry(_) => !document.is_action(cursor),
+            Zone::Ok | Zone::Entry(_) => {
+                document.has_ok() && answers && !document.is_action(cursor)
+            }
             Zone::Back | Zone::Collection(_) | Zone::Splitter(_) | Zone::Region(_) => false,
         }
+}
+
+/// Whether the list's cursor, the choice at `cursor` of `screen`, is the
+/// screen's answer for OK and Enter in a text entry (MUI-052, the owner,
+/// 2026-12-31): the first choice, or the one the person put the cursor on
+/// on purpose (`chosen`), as the owner confirmed on 2026-12-31.
+pub(crate) fn answers(screen: &Screen, cursor: usize, chosen: Option<&str>) -> bool {
+    cursor == 0
+        || screen
+            .choices
+            .get(cursor)
+            .is_some_and(|choice| chosen == Some(choice.id.as_str()))
 }
 
 /// Whether `key` is the person's own navigation, which acknowledges a
@@ -1322,6 +1367,13 @@ impl RasterController {
         self.cursor_moved
     }
 
+    /// Whether the list's cursor is the screen's answer for OK and Enter in
+    /// a text entry ([`answers`]): `false` without a cursor.
+    pub(crate) fn cursor_answers(&self) -> bool {
+        self.selected
+            .is_some_and(|cursor| answers(&self.screen, cursor, self.chosen_cursor.as_deref()))
+    }
+
     /// The widget ID of the focused text entry (MUI-048), or `None`.
     ///
     /// This is the platform's switch for text input: while it names an
@@ -1551,8 +1603,16 @@ impl RasterController {
         };
         if let Some(next) = next {
             self.selected = Some(next);
+            self.choose_cursor();
         }
         self.reveal = true;
+    }
+
+    /// The person put the list's cursor where it is on purpose: it is the
+    /// screen's answer for OK and Enter in a text entry while it stays
+    /// there ([`answers`]).
+    pub(crate) fn choose_cursor(&mut self) {
+        self.chosen_cursor = self.focused_choice().map(str::to_owned);
     }
 
     /// The zones in order: each tree, table or tiles, each enabled text
@@ -1622,16 +1682,18 @@ impl RasterController {
                     None => RasterOutcome::Continue,
                 }
             }
-            // In a text entry, the screen's Enter: as OK when the screen
-            // draws it, else as Enter in the list.
+            // In a text entry, the screen's Enter, as OK: only on a screen
+            // marked OK (MUI-052).
+            Zone::Entry(_) if !document.has_ok() => RasterOutcome::Continue,
             Zone::Choices | Zone::Ok | Zone::Entry(_) => {
+                let answers = self.cursor_answers();
                 let cursor = self
                     .selected
                     .and_then(|index| self.screen.choices.get(index))
                     .filter(|choice| choice.enabled)
                     .map(|choice| choice.id.clone());
-                if let Some(id) = cursor {
-                    if picks_cursor(document, self.zone, &id, self.cursor_moved) {
+                if let Some(id) = cursor.clone() {
+                    if picks_cursor(document, self.zone, &id, self.cursor_moved, answers) {
                         if self.cursor_hidden {
                             // Not drawn whole in view: show it first, and
                             // act on the next press, once it is seen.
@@ -1642,19 +1704,32 @@ impl RasterController {
                             choice_id: id,
                         });
                     }
-                    if picks_cursor(document, self.zone, &id, false) {
+                    if picks_cursor(document, self.zone, &id, false, answers) {
                         // A revision moved it there: this press only
                         // confirms where it went, the next one acts.
                         return self.show_cursor();
                     }
                 }
-                let as_ok =
-                    self.zone == Zone::Ok || (self.ok && matches!(self.zone, Zone::Entry(_)));
-                if as_ok && self.screen.choices.is_empty() {
-                    RasterOutcome::Confirm
-                } else {
-                    RasterOutcome::Continue
+                if self.zone == Zone::Choices {
+                    return RasterOutcome::Continue;
                 }
+                // OK, or Enter in a text entry, on a screen marked OK.
+                if self.screen.choices.is_empty() {
+                    return RasterOutcome::Confirm;
+                }
+                // No cursor that answers: the first choice, enabled and an
+                // option, is the answer. Put the cursor on it and show it;
+                // the next press acts (KG-08d). Never a later choice.
+                let first = self.screen.choices.first();
+                if first.is_some_and(|first| first.enabled && !document.is_action(&first.id))
+                    && (cursor.is_none() || !answers)
+                {
+                    self.selected = Some(0);
+                    self.cursor_moved = false;
+                    self.reveal = true;
+                    self.reveal_cursor = true;
+                }
+                RasterOutcome::Continue
             }
         }
     }
@@ -1686,6 +1761,7 @@ impl RasterController {
                     return None;
                 }
                 self.selected = Some(index);
+                self.choose_cursor();
                 self.zone = Zone::Choices;
             }
             Target::Ok if self.ok => self.zone = Zone::Ok,
@@ -2304,6 +2380,7 @@ impl Controller for RasterController {
     fn new(document: &Document) -> Self {
         let screen = document.choice_screen();
         let mut selected = first_enabled(&screen);
+        let mut chosen_cursor = None;
         let (ok, back) = chrome(document);
         let collections: Vec<Collection> = collections(document)
             .into_iter()
@@ -2345,8 +2422,9 @@ impl Controller for RasterController {
             // marked entry never selects the first choice, which may be a
             // destructive one (IF-14, IF-20), and Tab into the list puts
             // the cursor on its first choice as the person's own move. A
-            // screen marked OK keeps its first enabled choice, so that
-            // Enter in a field and OK answer the screen (MUI-052); a host
+            // screen marked OK keeps its first enabled choice as the
+            // cursor, which the person did not choose: Enter in a field and
+            // OK take it only when it is the first choice (MUI-052); a host
             // never marks OK where the first choice is destructive.
             let off_choices = collection.is_some() || entry.is_some();
             if off_choices && marked == Some(first) && !document.has_ok() {
@@ -2361,6 +2439,10 @@ impl Controller for RasterController {
             } else if let Some(index) = choice {
                 zone = Zone::Choices;
                 selected = Some(index);
+                // The host's initial focus on a choice is its answer.
+                if marked == Some(first) {
+                    chosen_cursor = Some(first.to_owned());
+                }
                 break;
             }
         }
@@ -2381,6 +2463,7 @@ impl Controller for RasterController {
             reveal_cursor: false,
             cursor_hidden: false,
             cursor_moved: false,
+            chosen_cursor,
             entries,
             scrolls: Vec::new(),
             edits_in_flight: 0,
@@ -2417,8 +2500,9 @@ impl Controller for RasterController {
     /// (MUI-068 MK-03): they give [`RasterOutcome::Continue`], and only
     /// the latest is kept, until [`RasterController::release`] gives it.
     /// An edit typed while a key is held drops it, in key order: the person
-    /// goes on typing and presses Enter again on the value they see. Edits,
-    /// focus moves, scrolling, Cancel and Interrupt are never held. Without
+    /// goes on typing and presses Enter again on the value they see. A
+    /// focus move by the person drops it too; a key that moves nothing
+    /// keeps it. Edits, focus moves, scrolling, Cancel and Interrupt are never held. Without
     /// revisions there is no answer to wait for, so nothing is held.
     fn handle(
         &mut self,
@@ -2469,7 +2553,18 @@ impl Controller for RasterController {
             self.anchor = None;
         }
         let focus = (self.zone, self.selected);
+        let item = self.focused_item_owned();
         let outcome = self.handle_key(document, key);
+        if self.held.is_some()
+            && ((self.zone, self.selected) != focus || self.focused_item_owned() != item)
+        {
+            // The person moved the focus while a key was held behind an
+            // edit: they have gone on, so it is dropped, as after an edit
+            // (MUI-048 §4). Released, it would act on where the focus went,
+            // a row or another choice, not as the key pressed. A key that
+            // moves nothing keeps it.
+            self.held = None;
+        }
         if (self.zone, self.selected) != focus || (unconfirmed && !self.cursor_moved) {
             // The person moved the focus, or confirmed the cursor: the entry
             // a revision took away is not given back, nor routed as
@@ -2580,6 +2675,13 @@ impl Controller for RasterController {
             _ => self.cursor_moved,
         };
         self.cursor_moved = moved;
+        // The host's focus is chosen on purpose for the person's key, and
+        // whenever it moves the cursor: a revision's is confirmed first
+        // (KG-08d), then answers. Repeating a cursor this controller put
+        // there by itself does not make it the answer (Installer's review).
+        if matches!(cause, FocusCause::Person) || self.focused_choice() != before.as_deref() {
+            self.choose_cursor();
+        }
         (self.ok, self.back) = chrome(document);
         if !self.has(self.zone) {
             self.zone = Zone::Choices;
@@ -3036,7 +3138,7 @@ mod tests {
     }
 
     #[test]
-    fn with_no_focused_choice_enter_and_ok_never_select() {
+    fn with_no_focused_choice_enter_never_selects_and_ok_first_shows_the_first_choice() {
         let doc = document(&[("a", true), ("b", true)]).with_ok().with_back();
         let mut c = unfocused(&doc);
         assert_eq!(
@@ -3044,8 +3146,10 @@ mod tests {
             Ok(RasterOutcome::Continue)
         );
         assert_eq!(c.focused_choice(), None);
-        // From the list, Tab goes to Back, then Down to OK: OK has no
-        // cursor to confirm either.
+        // From the list, Tab goes to Back, then Down to OK: OK answers the
+        // screen with its first choice (MUI-052), but there is no cursor to
+        // show it, so the first press puts the cursor there, and the next
+        // one acts (KG-08d).
         c.handle(&doc, RasterKey::NextZone).unwrap();
         assert_eq!(c.focus(), Some(Target::Back));
         c.handle(&doc, RasterKey::Next).unwrap();
@@ -3054,6 +3158,18 @@ mod tests {
             c.handle(&doc, RasterKey::Activate),
             Ok(RasterOutcome::Continue)
         );
+        assert_eq!(c.focused_choice(), Some("a"));
+        assert_eq!(
+            c.handle(&doc, RasterKey::Press(Target::Ok)),
+            Ok(RasterOutcome::Select(Select {
+                screen_id: "s".into(),
+                choice_id: "a".into()
+            }))
+        );
+        // With the first choice disabled, nothing, and no cursor.
+        let doc = document(&[("a", false), ("b", true)]).with_ok().with_back();
+        let mut c = unfocused(&doc);
+        c.handle(&doc, RasterKey::Point(Target::Ok)).unwrap();
         assert_eq!(
             c.handle(&doc, RasterKey::Press(Target::Ok)),
             Ok(RasterOutcome::Continue)

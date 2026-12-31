@@ -74,6 +74,13 @@ buttons, and every step can be done with the pointer alone: each frame
 keeps its pointer targets, `Clicks` turns presses and releases into keys,
 and the renderer draws the cursor with its damage.
 
+OK, and Enter in a text entry, answer only a screen marked `with_ok()`:
+with its first choice when it is enabled and not an action, else with
+nothing, never a later choice, and with `RasterOutcome::Confirm` on a
+screen without choices. A list cursor the person moved there on purpose
+answers instead (the owner, 2026-12-31); the radio dot
+marks exactly what they would take.
+
 A grapheme cluster no embedded font draws (CJK, an emoji) is drawn as
 one replacement character U+FFFD, never dropped, and widths and ellipses
 are measured on what is drawn: `MissingGlyphs::Replace`. There is no

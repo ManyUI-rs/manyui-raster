@@ -353,6 +353,9 @@ pub(crate) struct Frame<'a> {
     /// A revision moved the cursor and no key of the person's has
     /// acknowledged it: Enter or OK does not act on it yet (KG-08d).
     pub cursor_moved: bool,
+    /// The cursor is the screen's answer for OK and Enter in a text entry
+    /// (MUI-052): the first choice, or one the person chose.
+    pub cursor_answers: bool,
     pub canvas: (u32, u32),
     /// The product name in the header, if drawn.
     pub product: Option<&'a str>,
@@ -806,7 +809,13 @@ impl TreeBuilder<'_, '_> {
             // focus is announces no option as chosen, nor a cursor a
             // revision moved before a press confirms it (KG-08d).
             let frame = self.frame;
-            let marked = picks_cursor(frame.document, frame.zone, id, frame.cursor_moved);
+            let marked = picks_cursor(
+                frame.document,
+                frame.zone,
+                id,
+                frame.cursor_moved,
+                frame.cursor_answers,
+            );
             node.selected = Some(marked && self.frame.selected.as_deref() == Some(id));
             node.position = index.map(|i| (i + 1, self.choices.len()));
         }

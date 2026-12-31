@@ -321,6 +321,9 @@ pub(crate) struct Focus<'a> {
     pub entry: Option<&'a str>,
     pub scrolls: &'a [EntryScroll],
     pub cursor_moved: bool,
+    /// The selected choice is the screen's answer for OK and Enter in a
+    /// text entry (MUI-052): the first choice, or one the person chose.
+    pub cursor_answers: bool,
     /// On a screen with layout regions (MUI-070), how this frame arranges
     /// them and whose title it marks; `None` draws them stacked, unmarked.
     pub regions: Option<&'a regions::Frame>,
@@ -335,6 +338,7 @@ impl<'a> From<Option<&'a str>> for Focus<'a> {
             entry: None,
             scrolls: &[],
             cursor_moved: false,
+            cursor_answers: false,
             regions: None,
         }
     }
@@ -686,6 +690,8 @@ struct Builder<'a, 'l> {
     zone: Zone,
     /// A revision moved the selected choice, unacknowledged (KG-08d).
     cursor_moved: bool,
+    /// The selected choice answers OK and Enter in a text entry (MUI-052).
+    cursor_answers: bool,
     /// The next tree, table or tiles' index, in document order.
     collection: usize,
     item_focus: Option<(i32, i32)>,
@@ -1249,8 +1255,8 @@ impl Builder<'_, '_> {
         // current option (the owner, 2026-12-26). A cursor a revision moved
         // keeps its highlight and an empty ring until a press confirms it
         // (KG-08d): the dot appearing is what that press shows.
-        let moved = self.cursor_moved;
-        let marked = selected && picks_cursor(self.document, self.zone, &choice.id, moved);
+        let (moved, answers) = (self.cursor_moved, self.cursor_answers);
+        let marked = selected && picks_cursor(self.document, self.zone, &choice.id, moved, answers);
         let (fill, colour, mark, mark_colour) = match (choice.enabled, focused, marked) {
             (true, true, true) => (Some(s.accent), s.on_accent, MarkKind::RingDot, s.on_accent),
             (true, true, false) => (Some(s.accent), s.on_accent, MarkKind::Ring, s.on_accent),
@@ -1669,6 +1675,7 @@ fn lay_out_plan(
             .collect(),
         zone: focus.zone,
         cursor_moved: focus.cursor_moved,
+        cursor_answers: focus.cursor_answers,
         collection: 0,
         item_focus: None,
         cursor_row: None,
