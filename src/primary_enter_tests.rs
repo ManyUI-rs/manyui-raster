@@ -576,3 +576,46 @@ fn a_first_choice_a_revision_enables_is_given_by_the_first_press() {
         }
     }
 }
+
+/// KG-08e, back from the list: a revision that enables Send while the list
+/// has the focus places nothing, so the cursor stays on Discard, where
+/// nobody chose it; back in the field, the first press only puts the cursor
+/// on Send and shows it, and the next sends.
+#[test]
+fn back_from_the_list_the_first_press_shows_the_first_choice() {
+    for area in KINDS {
+        let keys = if area {
+            vec![RasterKey::PrimaryEnter]
+        } else {
+            vec![RasterKey::Activate, RasterKey::PrimaryEnter]
+        };
+        for key in keys {
+            let at = |revision: u64, send: bool| {
+                form(
+                    area,
+                    true,
+                    vec![choice("send", send), choice("discard", true)],
+                )
+                .with_action("discard")
+                .unwrap()
+                .with_revision(revision)
+            };
+            let mut renderer = renderer();
+            let mut gate = shown(&mut renderer, at(1, false));
+            gate.handle(RasterKey::NextZone).unwrap();
+            present(&mut renderer, &mut gate);
+            assert_eq!(gate.focused_choice(), Some("discard"));
+            gate.replace_document(at(2, true));
+            present(&mut renderer, &mut gate);
+            // Kept by ID while the list has the focus.
+            assert_eq!(gate.focused_choice(), Some("discard"), "{area} {key:?}");
+            gate.handle(RasterKey::PreviousZone).unwrap();
+            present(&mut renderer, &mut gate);
+            assert_eq!(renderer.accessibility().focus().unwrap().key, "widget:host");
+            assert_eq!(gate.handle(key.clone()), nothing(), "{area} {key:?}");
+            assert_eq!(gate.focused_choice(), Some("send"));
+            present(&mut renderer, &mut gate);
+            assert_eq!(gate.handle(key.clone()), selects("send"), "{area} {key:?}");
+        }
+    }
+}
