@@ -492,3 +492,84 @@ fn a_cursor_the_host_only_repeats_does_not_answer() {
     present(&mut renderer, &mut gate);
     assert_eq!(gate.handle(RasterKey::Press(Target::Ok)), nothing());
 }
+
+/// MUI-052 as amended: a revision that enables a disabled first choice
+/// makes it the answer again while the cursor is one nobody chose; a
+/// cursor the person moved is kept, an action among them, which OK never
+/// takes. Enter in the field and Primary+Enter alike.
+#[test]
+fn a_first_choice_enabled_by_a_revision_answers_unless_the_person_chose_another() {
+    let at = |revision: u64, send: bool| {
+        form(
+            true,
+            false,
+            vec![
+                choice("send", send),
+                choice("discard", true),
+                choice("later", true),
+            ],
+        )
+        .with_action("discard")
+        .unwrap()
+        .with_revision(revision)
+    };
+    for key in [RasterKey::Activate, RasterKey::PrimaryEnter] {
+        // 1. No key: the cursor was put on Discard by default; the revision
+        // that enables Send puts it there, a move the person confirms
+        // (KG-08d), and OK then gives Send.
+        let mut renderer = renderer();
+        let mut gate = shown(&mut renderer, at(1, false));
+        assert_eq!(gate.focused_choice(), Some("discard"));
+        assert_eq!(gate.handle(key.clone()), nothing(), "{key:?}");
+        gate.replace_document(at(2, true));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("send"));
+        assert!(!marked(&renderer, "send"));
+        assert_eq!(gate.handle(key.clone()), nothing(), "{key:?}");
+        present(&mut renderer, &mut gate);
+        assert!(marked(&renderer, "send"));
+        assert_eq!(gate.handle(key.clone()), selects("send"), "{key:?}");
+        // 2. The person moved to Discard on purpose: kept, and an action,
+        // so nothing, before and after a confirming press.
+        for (steps, expected) in [(0, None), (1, Some("later"))] {
+            let mut gate = shown(&mut renderer, at(1, false));
+            gate.handle(RasterKey::NextZone).unwrap();
+            gate.handle(RasterKey::Point(Target::Button(1))).unwrap();
+            for _ in 0..steps {
+                gate.handle(RasterKey::Next).unwrap();
+            }
+            gate.handle(RasterKey::Point(Target::Entry { entry: 0, caret: 2 }))
+                .unwrap();
+            present(&mut renderer, &mut gate);
+            focus_on(&renderer, "widget:host");
+            gate.replace_document(at(2, true));
+            present(&mut renderer, &mut gate);
+            let kept = expected.unwrap_or("discard");
+            assert_eq!(gate.focused_choice(), Some(kept), "{key:?}");
+            assert!(!marked(&renderer, "send"));
+            match expected {
+                // 3. Another option the person moved to: taken.
+                Some(id) => {
+                    assert!(marked(&renderer, id));
+                    assert_eq!(gate.handle(key.clone()), selects(id), "{key:?}");
+                }
+                None => {
+                    for _ in 0..2 {
+                        assert_eq!(gate.handle(key.clone()), nothing(), "{key:?}");
+                        present(&mut renderer, &mut gate);
+                        assert!(!marked(&renderer, "send"));
+                    }
+                }
+            }
+        }
+        // The first choice stays disabled: nothing, the cursor left.
+        let mut gate = shown(&mut renderer, at(1, false));
+        gate.replace_document(at(2, false));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("discard"));
+        for _ in 0..2 {
+            assert_eq!(gate.handle(key.clone()), nothing(), "{key:?}");
+            present(&mut renderer, &mut gate);
+        }
+    }
+}

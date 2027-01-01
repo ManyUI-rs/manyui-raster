@@ -46,7 +46,11 @@
 //! the list, does not. With no cursor that answers and an enabled first
 //! choice, the first Enter or OK puts the cursor on that choice and shows
 //! it, and the next one acts (KG-08d). The owner confirmed this reading of
-//! a cursor on 2026-12-31: [`answers`] holds it.
+//! a cursor on 2026-12-31: [`answers`] holds it. On a screen marked OK, a
+//! revision puts a cursor nobody chose on its own first enabled choice, so
+//! that a first choice it enables answers again (shown by the first press,
+//! as any cursor a revision moves); a cursor the person or the host chose
+//! stays where it is.
 //!
 //! # Show, then act (KG-08a, KG-08c, KG-08d)
 //!
@@ -105,6 +109,14 @@
 //! entry's box ([`Target::Entry`]) focuses it and puts the caret at the
 //! nearest grapheme-cluster boundary.
 //!
+//! [`RasterKey::PrimaryEnter`] (Primary+Enter) in a text entry is
+//! Activate there (MUI-059 TA-23a), by the same path, except that it does
+//! nothing at all in a document holding a `SecretEntry` (MK-06). Outside
+//! a text entry or area it does nothing.
+//!
+//! Each frame laid out gives the caret bar of the focused entry or area as
+//! drawn ([`RasterPage::caret`]), for the input method's candidates.
+//!
 //! # Text areas (MUI-059 stage 1)
 //!
 //! A text area is an entry of several lines, in the same zone and the same
@@ -115,7 +127,8 @@
 //! [`manyui_core::MAX_AREA_INSERT_BYTES`] bytes (TA-13).
 //! Activate (Enter) inserts LF (TA-22) and never answers the screen; the
 //! platform must not send Activate for Ctrl+Enter or Primary+Enter in an
-//! area, which give nothing for now (TA-23 is left to the platform).
+//! area. Primary+Enter is [`RasterKey::PrimaryEnter`], the screen's OK
+//! (TA-23): what Activate does in a text entry, never a line break.
 //! Tab and Shift+Tab leave it. Previous and Next (Up and Down), `PageUp`,
 //! `PageDown`, Top and Bottom (Home and End of the visual row) move the caret
 //! by the rows this renderer drew in the frame on screen: each gives
@@ -129,8 +142,9 @@
 //! While edits are in flight (made on a document with a revision and not
 //! answered yet: each new revision of the screen counts one off), keys
 //! that would act on a value the person has not seen are held, as in the
-//! text console: Activate, `ZoomOut` outside an entry, a press that acts,
-//! and the shortcuts and standard commands' keys. Only the latest is
+//! text console: Activate, [`RasterKey::PrimaryEnter`], `ZoomOut` outside
+//! an entry, a press that acts, and the shortcuts and standard commands'
+//! keys. Only the latest is
 //! kept; an edit drops it, and so does a focus move by the person (Tab,
 //! F6, an arrow that moves the cursor or the focused row, a press that
 //! focuses elsewhere), so that it never acts on where the focus went;
@@ -434,7 +448,8 @@ pub enum RasterKey {
     /// selected tile once a frame drew it in view. In a text entry, the
     /// screen's Enter: what OK does when the screen draws it, else what
     /// Enter does in the list. In a text area, a line break (TA-22); the
-    /// platform sends it for plain Enter only, never for Ctrl+Enter.
+    /// platform sends it for plain Enter only, never for Ctrl+Enter or
+    /// Primary+Enter, which are [`Self::PrimaryEnter`].
     Activate,
     /// The user asked to leave this screen without choosing.
     Cancel,
@@ -473,6 +488,29 @@ pub enum RasterKey {
     /// Enter itself sends it through
     /// [`crate::HostActivation::reveal_focused_choice`].
     ShowCursor,
+    /// Primary+Enter (Ctrl+Enter, Cmd+Enter on macOS) while a text entry
+    /// or a text area has the focus: the screen's OK (MUI-059 TA-23,
+    /// TA-23a). It is the act of [`Self::Activate`] in a text entry, by the
+    /// same path and with the same guards: only on a screen marked
+    /// `with_ok()`, the screen's answer ([`RasterOutcome::Select`] of the
+    /// first choice when it is enabled and not an action, or of a cursor
+    /// the person put on a choice), the first press only showing a cursor
+    /// that is not seen or that no choice answers yet (KG-08a, KG-08d),
+    /// [`RasterOutcome::Confirm`] on a screen without choices; an action,
+    /// which a gate gives only on the frame on screen. It never inserts a
+    /// line break.
+    ///
+    /// It gives nothing at all on a screen not marked `with_ok()`, in a
+    /// document holding a `SecretEntry` anywhere (MK-06), while the row
+    /// menu is open, and while anything but a text entry or a text area
+    /// has the focus: outside a field it is no Enter (until MK-07c, an
+    /// action's Primary+Enter, which would come as [`Self::Shortcut`]).
+    /// While edits are in flight it is held as Activate is, released by
+    /// [`Self::ReleaseHeld`] once they are answered, and dropped by an
+    /// edit or a focus move. The platform sends it once per press, never
+    /// on auto-repeat (a held key would show the cursor, then act), and
+    /// never while an input method composes (TA-53).
+    PrimaryEnter,
     /// Open the menu of the focused row or tile (MUI-068 CM-03): the
     /// platform gives it for Shift+F10, the Menu key and AccessKit's
     /// `ShowContextMenu` on a row, never for a printable key. It opens
@@ -615,6 +653,15 @@ pub struct RasterPage {
     /// then only shows it; a host that acts on Enter itself must not act
     /// (KG-08c, [`crate::HostActivation`]).
     pub cursor_unseen: bool,
+    /// The caret of the focused text entry or text area, as this frame drew
+    /// it: the bar, in canvas pixels (physical, as every rectangle of the
+    /// frame), clipped to the field's box and to its scrolling area
+    /// (MUI-048, MUI-059 TA-53). Where the platform puts an input method's
+    /// candidates. It is the bar drawn, so it agrees with the screen on a
+    /// row that mixes directions. `None` when no entry or area has the
+    /// focus, when the frame draws no caret for it (an entry drawn as text
+    /// in a narrow column), and when the caret is out of view.
+    pub caret: Option<PixelRect>,
 }
 
 /// Where the focus is.
@@ -1332,6 +1379,15 @@ impl RasterController {
                     .iter()
                     .position(|choice| choice.id == id && choice.enabled)
             });
+            // On a screen marked OK, a cursor nobody put there on purpose
+            // (this controller's first enabled choice, the fallback of a
+            // revision, Tab into the list) follows the first enabled choice
+            // of the revision: a first choice enabled by the revision is
+            // the screen's answer again (MUI-052), and the dot, the
+            // selected row and what OK takes stay one (the owner,
+            // 2026-12-26). A cursor the person or the host chose is kept.
+            let chosen = before.is_some() && self.chosen_cursor == before;
+            let kept = kept.filter(|_| chosen || !document.has_ok());
             self.selected = kept.or_else(|| first_enabled(&screen));
             // The revision, not the person, put the cursor on another
             // choice: Enter or OK confirms it before acting on it (KG-08d).
@@ -1684,6 +1740,17 @@ impl RasterController {
         }
     }
 
+    /// Whether [`RasterKey::PrimaryEnter`] is the screen's OK here (MUI-059
+    /// TA-23, TA-23a): a text entry or area has the focus, no row menu is
+    /// open, the screen is marked `with_ok()`, and the document holds no
+    /// `SecretEntry` (MK-06).
+    fn primary_enter_acts(&self, document: &Document) -> bool {
+        matches!(self.zone, Zone::Entry(_))
+            && self.menu.is_none()
+            && document.has_ok()
+            && !document.has_secret_entry()
+    }
+
     /// Whether `key` is held while edits are in flight: one that would
     /// act on a value the person has not seen, a shortcut included
     /// (MUI-068 MK-03). Edits, focus moves and scrolling are not, nor
@@ -1699,6 +1766,7 @@ impl RasterController {
             RasterKey::Activate if matches!(self.zone, Zone::Splitter(_)) => false,
             RasterKey::Press(Target::Splitter(_) | Target::Region(_)) => false,
             RasterKey::Activate
+            | RasterKey::PrimaryEnter
             | RasterKey::Shortcut(_)
             | RasterKey::Standard(_)
             | RasterKey::StandardButton(_) => true,
@@ -2542,8 +2610,13 @@ impl RasterController {
             RasterKey::Interrupt => return RasterOutcome::Interrupt,
             // A held Enter's repeat after a menu's entry was chosen, in the
             // zone it closed onto, until a new revision (CM-10).
-            RasterKey::Activate if self.repeat() => return RasterOutcome::Continue,
-            RasterKey::Activate => return self.activate(document),
+            RasterKey::Activate | RasterKey::PrimaryEnter if self.repeat() => {
+                return RasterOutcome::Continue
+            }
+            // Primary+Enter reaches here only in a text entry or area on a
+            // screen marked OK (`Self::primary_enter_acts`): the act of
+            // Enter in a text entry, by its path (MUI-059 TA-23, TA-23a).
+            RasterKey::Activate | RasterKey::PrimaryEnter => return self.activate(document),
             RasterKey::Menu => return self.open_menu(document),
             RasterKey::MenuAt(target) => return self.menu_at(document, target),
             RasterKey::Shortcut(shortcut) => return self.shortcut(document, &shortcut),
@@ -2783,6 +2856,13 @@ impl Controller for RasterController {
             }
             key => key,
         };
+        if key == RasterKey::PrimaryEnter && !self.primary_enter_acts(document) {
+            // Nothing at all, neither held nor acted on (TA-23a, MK-06).
+            if self.edits_in_flight == 0 {
+                self.held = None;
+            }
+            return Ok(RasterOutcome::Continue);
+        }
         if self.edits_in_flight == 0 {
             // Held, then not released before this key: the person has gone
             // on, so it is dropped rather than acted on late.
@@ -3359,6 +3439,7 @@ mod tests {
                 visible: 40,
                 line: 20,
                 cursor_unseen: false,
+                caret: None,
             },
             false,
             false,
@@ -3536,6 +3617,7 @@ mod tests {
                 visible: 40,
                 line: 20,
                 cursor_unseen: false,
+                caret: None,
             },
             false,
             false,

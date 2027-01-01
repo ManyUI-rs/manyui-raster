@@ -15,7 +15,7 @@
 
 use manyui_core::{text_entry_text, Widget};
 
-use super::{text_error, Builder, Op, PlanTarget};
+use super::{text_error, Builder, Op, PlanCaret, PlanTarget};
 use crate::controller::{EntryHit, EntryScroll, Target};
 use crate::font::Weight;
 use crate::style::{MARK_CONTRAST, TEXT_CONTRAST};
@@ -235,13 +235,16 @@ impl Builder<'_, '_> {
             let left = (text_x + caret_x - caret_w / 2)
                 .min(x + w - b - caret_w)
                 .max(x + b);
+            let bar = (left, y + (h - caret_h) / 2, caret_w, caret_h);
             self.ops.push(Op::Rect {
-                x: left,
-                y: y + (h - caret_h) / 2,
-                w: caret_w,
-                h: caret_h,
+                x: bar.0,
+                y: bar.1,
+                w: bar.2,
+                h: bar.3,
                 colour: s.text,
             });
+            let inside = (x + b, y + b, w - 2 * b, h - 2 * b);
+            self.caret = PlanCaret::clipped(bar, inside, !self.in_footer, self.pane);
         }
         let index = self.entry_ids.iter().position(|known| known.as_str() == id);
         if let Some(entry) = index.filter(|_| enabled) {
@@ -367,6 +370,7 @@ mod tests {
             area_heights: Vec::new(),
             areas: Vec::new(),
             area_moves: None,
+            caret: None,
             area_goal: None,
             pane: 0,
             cursor_pane: 0,
