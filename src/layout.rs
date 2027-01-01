@@ -37,6 +37,7 @@
 mod collections;
 pub(crate) mod instruments;
 mod panes;
+pub(crate) mod text_area;
 pub(crate) mod text_entry;
 
 use std::borrow::Cow;
@@ -48,7 +49,7 @@ use manyui_core::{
     Stroke, Widget,
 };
 
-use crate::controller::{picks_cursor, EntryHit, EntryScroll, Target, Zone};
+use crate::controller::{picks_cursor, AreaMoves, EntryHit, EntryScroll, Target, Zone};
 use crate::font::Weight;
 use crate::logo::Logo;
 use crate::regions::{self, Arrangement, Drawn, Row};
@@ -327,6 +328,10 @@ pub(crate) struct Focus<'a> {
     /// On a screen with layout regions (MUI-070), how this frame arranges
     /// them and whose title it marks; `None` draws them stacked, unmarked.
     pub regions: Option<&'a regions::Frame>,
+    /// The column, in canvas pixels, that Up and Down keep in the focused
+    /// text area while they are pressed one after the other (MUI-059
+    /// TA-21).
+    pub goal: Option<i32>,
 }
 
 impl<'a> From<Option<&'a str>> for Focus<'a> {
@@ -340,6 +345,7 @@ impl<'a> From<Option<&'a str>> for Focus<'a> {
             cursor_moved: false,
             cursor_answers: false,
             regions: None,
+            goal: None,
         }
     }
 }
@@ -468,6 +474,11 @@ pub(crate) struct Plan {
     pub entry_scrolls: Vec<EntryScroll>,
     /// Where a press puts the caret in each enabled entry's box.
     pub entry_hits: Vec<EntryHit>,
+    /// Every text area, in document order: its height and bounds (MUI-059
+    /// TA-61).
+    pub areas: Vec<text_area::AreaDrawn>,
+    /// The focused text area's caret moves (TA-21).
+    pub area_moves: Option<AreaMoves>,
     /// The open row menu, drawn over the frame (MUI-068 CM-18): its
     /// operations are the last of `fixed`. While it is open, it is the
     /// frame's only pointer target.
@@ -711,6 +722,13 @@ struct Builder<'a, 'l> {
     scrolls: &'a [EntryScroll],
     entry_scrolls: Vec<EntryScroll>,
     entry_hits: Vec<EntryHit>,
+    /// The rows each text area is given, by ID (MUI-059 TA-61): its
+    /// minimum when it is not named.
+    area_heights: Vec<(String, usize)>,
+    areas: Vec<text_area::AreaDrawn>,
+    area_moves: Option<AreaMoves>,
+    /// The column Up and Down keep in the focused text area.
+    area_goal: Option<i32>,
     /// The scrolling area being laid out, as [`PlanTarget::pane`].
     pane: usize,
     /// The area holding the list's cursor row.
@@ -894,6 +912,7 @@ impl Builder<'_, '_> {
             widget,
             Widget::Group { .. }
                 | Widget::TextEntry { .. }
+                | Widget::TextArea { .. }
                 | Widget::Instrument { .. }
                 | Widget::Tiles { .. }
         );
@@ -1127,6 +1146,7 @@ impl Builder<'_, '_> {
                 )?;
             }
             Widget::TextEntry { .. } => self.text_entry(widget)?,
+            Widget::TextArea { .. } => self.text_area(widget)?,
             Widget::Slot { id } => {
                 let slots = self.slots;
                 let Some(index) = slots.iter().position(|slot| slot.id == *id) else {
@@ -1587,19 +1607,19 @@ pub(crate) fn plan<'f>(
     });
     if let Some(row) = row {
         let input = (document, slots);
-        match lay_out_plan(engine, look, labels, input, &focus, size, Some(&row))? {
+        match lay_out_sized(engine, look, labels, input, &focus, size, Some(&row))? {
             Laid::Plan(plan) => return Ok(*plan),
             Laid::Stacked => {}
             Laid::WithoutToolbar => {
                 let row = row.without_toolbar();
-                let laid = lay_out_plan(engine, look, labels, input, &focus, size, Some(&row))?;
+                let laid = lay_out_sized(engine, look, labels, input, &focus, size, Some(&row))?;
                 if let Laid::Plan(plan) = laid {
                     return Ok(*plan);
                 }
             }
         }
     }
-    match lay_out_plan(engine, look, labels, (document, slots), &focus, size, None)? {
+    match lay_out_sized(engine, look, labels, (document, slots), &focus, size, None)? {
         Laid::Plan(plan) => Ok(*plan),
         // Never given for the stacked arrangement.
         Laid::Stacked | Laid::WithoutToolbar => Err(DrawError::TooSmall),
@@ -1616,8 +1636,112 @@ enum Laid {
     WithoutToolbar,
 }
 
+/// [`lay_out_plan`], each text area given its share of the height left in
+/// its region or the body (MUI-059 TA-61). The areas first get the rows
+/// the previous frame gave them (`Focus::scrolls`), so that a frame whose
+/// shares did not change, such as one more key typed, is laid out once;
+/// otherwise once more with the shares, from the rows already wrapped. A
+/// full-view document that does not fit then is refused (TA-64).
+fn lay_out_sized(
+    engine: &mut TextEngine,
+    look: &Look,
+    labels: &Labels<'_>,
+    input: (&Document, &[SlotSize]),
+    focus: &Focus<'_>,
+    size: (u32, u32),
+    row: Option<&Row>,
+) -> Result<Laid, DrawError> {
+    let given: Vec<(String, usize)> = focus
+        .scrolls
+        .iter()
+        .filter(|scroll| scroll.rows > 0)
+        .map(|scroll| (scroll.id.clone(), scroll.rows))
+        .collect();
+    let laid = lay_out_plan(engine, look, labels, input, focus, size, row, &given)?;
+    let Laid::Plan(plan) = laid else {
+        return Ok(laid);
+    };
+    if plan.areas.is_empty() {
+        return Ok(Laid::Plan(plan));
+    }
+    let line = look.metrics.body_line.height;
+    let regions = regions::ordered(input.0);
+    let heights = share_heights(&plan, &regions, line);
+    let same = plan
+        .areas
+        .iter()
+        .zip(&heights)
+        .all(|(area, (_, height))| area.height == *height);
+    let plan = if same {
+        plan
+    } else {
+        match lay_out_plan(engine, look, labels, input, focus, size, row, &heights)? {
+            Laid::Plan(plan) => plan,
+            other => return Ok(other),
+        }
+    };
+    // A full-view document is never scrolled (FV-06, TA-64): its areas
+    // hold their whole values, and the page must hold them.
+    if input.0.requires_full_view() && plan.content_height > plan.area.1 - plan.area.0 {
+        return Err(DrawError::TooSmall);
+    }
+    Ok(Laid::Plan(plan))
+}
+
+/// The rows each text area of `plan` takes (MUI-059 TA-61): in each
+/// scrolling area, the height left once every other widget has its own,
+/// in whole rows, shared among the areas there as [`text_area::share`]
+/// says; nothing more than its minimum in `Toolbar`, which is as high as
+/// its content.
+pub(crate) fn share_heights(
+    plan: &Plan,
+    regions: &[regions::Region<'_>],
+    line: i32,
+) -> Vec<(String, usize)> {
+    let mut heights: Vec<(String, usize)> = plan
+        .areas
+        .iter()
+        .map(|area| (area.id.clone(), area.min))
+        .collect();
+    let mut panes: Vec<usize> = plan.areas.iter().map(|area| area.pane).collect();
+    panes.sort_unstable();
+    panes.dedup();
+    let line = line.max(1);
+    for pane in panes {
+        let (visible, content) = match pane.checked_sub(1).and_then(|at| plan.panes.get(at)) {
+            Some(other) => {
+                let toolbar = regions
+                    .get(other.region)
+                    .is_some_and(|region| region.role == manyui_core::RegionRole::Toolbar);
+                if toolbar {
+                    continue;
+                }
+                (other.rect.3 - other.rect.1, other.content_height)
+            }
+            None => (plan.area.1 - plan.area.0, plan.content_height),
+        };
+        let here: Vec<usize> = (0..plan.areas.len())
+            .filter(|&at| plan.areas[at].pane == pane)
+            .collect();
+        let given: i32 = here
+            .iter()
+            .map(|&at| plan.areas[at].height as i32 * line)
+            .sum();
+        let least: i32 = here.iter().map(|&at| plan.areas[at].min as i32).sum();
+        let rows = ((visible - (content - given)) / line).max(0);
+        let extra = (rows - least).max(0) as usize;
+        let areas: Vec<&text_area::AreaDrawn> = here.iter().map(|&at| &plan.areas[at]).collect();
+        for (&at, height) in here.iter().zip(text_area::share(&areas, extra)) {
+            heights[at].1 = height;
+        }
+    }
+    heights
+}
+
 /// Lay `document` out for a `width` × `height` canvas, its regions in
-/// `row` when they are arranged, else stacked or as plain groups.
+/// `row` when they are arranged, else stacked or as plain groups, each
+/// text area of `heights` that many rows high.
+#[allow(clippy::too_many_arguments)]
 fn lay_out_plan(
     engine: &mut TextEngine,
     look: &Look,
@@ -1626,6 +1750,7 @@ fn lay_out_plan(
     focus: &Focus<'_>,
     (width, height): (u32, u32),
     row: Option<&Row>,
+    heights: &[(String, usize)],
 ) -> Result<Laid, DrawError> {
     // The screen's direction and language (UT-03, UT-04), and the host's
     // labels prepared once, each as a field.
@@ -1692,6 +1817,10 @@ fn lay_out_plan(
         scrolls: focus.scrolls,
         entry_scrolls: Vec::new(),
         entry_hits: Vec::new(),
+        area_heights: heights.to_vec(),
+        areas: Vec::new(),
+        area_moves: None,
+        area_goal: focus.goal,
         pane: 0,
         cursor_pane: 0,
         marked: None,
@@ -2056,6 +2185,8 @@ fn lay_out_plan(
         fallbacks: builder.fallbacks,
         entry_scrolls: builder.entry_scrolls,
         entry_hits: builder.entry_hits,
+        areas: builder.areas,
+        area_moves: builder.area_moves,
         menu: None,
         notice: None,
         #[cfg(test)]

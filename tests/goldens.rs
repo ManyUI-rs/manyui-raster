@@ -22,7 +22,11 @@
 //! where the preview holds a warning, and the browser marked with the
 //! initial focus on its places (MUI-075): one at a time at 800 × 600, the
 //! same image as Shift+F6 to them, and side by side at 1280 × 800 on
-//! their `focused` row. Pixels are compared exactly.
+//! their `focused` row, and a reply with a subject entry and two text
+//! areas sharing the height left, the message focused and wrapped, the
+//! notes empty, at 1024 × 768 in light and dark, and a long text area
+//! scrolled to its caret, with an error, in light (MUI-059). Pixels are
+//! compared exactly.
 //!
 //! Every text is shaped by harfrust since MUI-057 stage 4, Latin included,
 //! so every golden changed once with it (one release note for the
@@ -1053,6 +1057,121 @@ fn a_form_with_text_entries_matches_its_golden_images() {
         gate.presented(token).unwrap();
         let (w, h, rgb) = png_bytes(&renderer);
         let path = directory.join(format!("text-entry-{scheme}-{width}x{height}.png"));
+        if update {
+            write_png(&path, w, h, &rgb);
+        } else if read_png(&path) != Some((w, h, rgb)) {
+            failures.push(path.display().to_string());
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "differs from its golden: {failures:#?}"
+    );
+}
+
+/// A text area of the reply screens (MUI-059).
+fn text_area(id: &str, label: &str, value: &str, caret: u32) -> Widget {
+    Widget::TextArea {
+        id: id.into(),
+        label: label.into(),
+        value: value.into(),
+        caret,
+        anchor: caret,
+        max_length: 100_000,
+        max_lines: 1000,
+        enabled: true,
+        error: None,
+        marks: Vec::new(),
+    }
+}
+
+/// A reply (MUI-059): a subject entry, then the message, focused, its
+/// paragraphs wrapped and its caret in the second one, then empty notes;
+/// the two areas share the height left (TA-61); OK and Back.
+fn text_area_screen() -> Document {
+    let message = "Bonjour Claire,\n\nMerci pour les journaux de ce matin. La deuxième \
+                   machine s’est arrêtée après la mise à jour de son noyau, et la première \
+                   a tourné jusqu’à la coupure de courant de midi.\n\nPourrais-tu envoyer \
+                   ceux de la troisième ?";
+    let caret = message
+        .find("La deuxième")
+        .map_or(0, |at| message[..at].chars().count()) as u32;
+    document(
+        "text-area",
+        "Répondre",
+        vec![
+            text("to", "À : Claire Martin"),
+            Widget::TextEntry {
+                id: "subject".into(),
+                label: "Objet".into(),
+                value: "Re: journaux du serveur".into(),
+                caret: 0,
+                max_length: 200,
+                enabled: true,
+                error: None,
+            },
+            text_area("message", "Message", message, caret),
+            text_area("notes", "Notes", "", 0),
+        ],
+        vec![],
+    )
+    .with_initial_focus("message")
+    .unwrap()
+    .with_ok()
+    .with_back()
+}
+
+/// A long text area scrolled to its caret at the end (MUI-059 TA-62),
+/// focused, with an error, under a paragraph.
+fn text_area_scrolled_screen() -> Document {
+    let lines: Vec<String> = (1..=40)
+        .map(|line| format!("Ligne {line} du journal : démarrage du service numéro {line}."))
+        .collect();
+    let value = lines.join("\n");
+    let mut area = text_area("log", "Journal", &value, value.chars().count() as u32);
+    if let Widget::TextArea { error, .. } = &mut area {
+        *error = Some("Le journal dépasse la taille conseillée.".into());
+    }
+    document(
+        "text-area-scrolled",
+        "Journal de la machine",
+        vec![text("l0", "Ajoutez une ligne à la fin du journal."), area],
+        vec![],
+    )
+    .with_ok()
+}
+
+#[test]
+fn text_areas_match_their_golden_images() {
+    let update = std::env::var_os("MANYUI_RASTER_UPDATE_GOLDENS").is_some();
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    let mut failures = Vec::new();
+    let cases = [
+        ("text-area", "light", Style::light(), text_area_screen()),
+        ("text-area", "dark", Style::dark(), text_area_screen()),
+        (
+            "text-area-scrolled",
+            "light",
+            Style::light(),
+            text_area_scrolled_screen(),
+        ),
+    ];
+    for (name, scheme, style, screen) in cases {
+        let (width, height) = (1024, 768);
+        let mut renderer = GraphicalRenderer::new(
+            Fonts::noto_sans().unwrap(),
+            style,
+            MissingGlyphs::Replace,
+            width,
+            height,
+            None,
+        )
+        .unwrap();
+        let mut gate = ControllerGate::new(screen).unwrap();
+        let token = renderer.draw(&mut gate, &FRENCH_NNBSP).unwrap();
+        gate.presented(token).unwrap();
+        let (w, h, rgb) = png_bytes(&renderer);
+        let path = directory.join(format!("{name}-{scheme}-{width}x{height}.png"));
         if update {
             write_png(&path, w, h, &rgb);
         } else if read_png(&path) != Some((w, h, rgb)) {

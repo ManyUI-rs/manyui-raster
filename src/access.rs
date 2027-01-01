@@ -16,7 +16,9 @@
 //! says it is masked and how many characters were typed: never its
 //! content, which the renderer never has. A text entry (MUI-048) is a
 //! [`Role::TextInput`] named by its label, whose value is the public value
-//! and whose description is the host's error, with its caret.
+//! and whose description is the host's error, with its caret; a text area
+//! (MUI-059) is a [`Role::MultilineTextInput`] alike, its value with its
+//! LF line breaks.
 //!
 //! # What it holds
 //!
@@ -130,6 +132,12 @@ pub enum Role {
     /// its caret ([`AccessNode::caret`]). It takes the focus and a press
     /// ([`crate::Target::Entry`]) while it is enabled.
     TextInput,
+    /// A text area (MUI-059): a multiline text input, AccessKit's
+    /// `MultilineTextInput`, named by its label, its value the host's
+    /// public value with LF line breaks, described by the host's error,
+    /// with its caret ([`AccessNode::caret`]). It takes the focus and a
+    /// press ([`crate::Target::Entry`]) while it is enabled.
+    MultilineTextInput,
     /// An open row menu (MUI-068 CM-18): named by its target, holding its
     /// entries. The focus is in it while it is open.
     Menu,
@@ -766,6 +774,38 @@ impl TreeBuilder<'_, '_> {
                 let mut node =
                     AccessNode::new(format!("widget:{id}"), Role::TextInput, label.clone());
                 node.value = Some(value.clone());
+                node.description = error.clone();
+                node.disabled = !enabled;
+                node.caret = Some(*caret);
+                if target.is_some() {
+                    node.target = target;
+                    node.actions.focus = true;
+                    node.actions.click = true;
+                }
+                self.push(node, placed)
+            }
+            Widget::TextArea {
+                label,
+                value,
+                caret,
+                enabled,
+                error,
+                ..
+            } => {
+                let index = self.entries.iter().position(|entry| entry == id);
+                let target = index.filter(|_| *enabled).map(|entry| Target::Entry {
+                    entry,
+                    caret: *caret,
+                });
+                let placed = target
+                    .and_then(|target| self.target_rect(target))
+                    .or_else(|| self.placed(id));
+                let mut node = AccessNode::new(
+                    format!("widget:{id}"),
+                    Role::MultilineTextInput,
+                    label.clone(),
+                );
+                node.value = Some(value.to_string());
                 node.description = error.clone();
                 node.disabled = !enabled;
                 node.caret = Some(*caret);

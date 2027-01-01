@@ -81,6 +81,18 @@ screen without choices. A list cursor the person moved there on purpose
 answers instead (the owner, 2026-12-31); the radio dot
 marks exactly what they would take.
 
+A text area (MUI-059 stage 1) is drawn as a labelled box of whole rows,
+wrapped at line-break opportunities, else between grapheme clusters,
+each logical line taking its own direction; it scrolls inside to keep
+the caret in view, and the rows a region or the body has to spare are
+shared between its areas. Enter inserts a line
+break, Tab leaves, and Up, Down, Page Up, Page Down, Home and End move the
+caret by the rows of the frame on screen, as `Caret(To(n))` bound to its
+revision. A paste goes through `paste_keys`. Selections and marks are
+refused with `DrawError::Unsupported`, and a full view that cannot show
+every row of an area with `DrawError::TooSmall`. Ctrl+Enter gives nothing
+in an area: the platform sends `Activate` for plain Enter only.
+
 A grapheme cluster no embedded font draws (CJK, an emoji) is drawn as
 one replacement character U+FFFD, never dropped, and widths and ellipses
 are measured on what is drawn: `MissingGlyphs::Replace`. There is no

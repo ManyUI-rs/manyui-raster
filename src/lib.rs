@@ -281,6 +281,8 @@ mod text;
 #[cfg(test)]
 mod access_tests;
 #[cfg(test)]
+mod area_tests;
+#[cfg(test)]
 mod collection_tests;
 #[cfg(test)]
 mod drawing_tests;
@@ -308,8 +310,8 @@ mod tests;
 pub use access::{AccessNode, AccessRect, AccessTree, Actions, Role, ValueRange};
 pub use canvas::{PixelRect, MAX_TARGET_PIXELS, MAX_TARGET_SIDE};
 pub use controller::{
-    wheel_keys, Clicks, RasterController, RasterKey, RasterOutcome, RasterPage, SplitMove, Target,
-    Targets, DOUBLE_CLICK_MS, WHEEL_LINES,
+    paste_keys, wheel_keys, Clicks, RasterController, RasterKey, RasterOutcome, RasterPage,
+    SplitMove, Target, Targets, DOUBLE_CLICK_MS, WHEEL_LINES,
 };
 pub use drawing::{DrawingArea, StrokeCacheStats, MAX_STROKE_CACHE_AREAS};
 pub use font::{
@@ -442,9 +444,9 @@ impl HostActivation for ControllerGate {
 pub enum DrawError {
     /// The document has a slot for on-screen-only content.
     OnScreenOnly,
-    /// A widget this renderer does not draw. Trees, tables and tiles are
-    /// drawn now: no public document gives it; kept for hosts that match
-    /// it.
+    /// What this renderer does not draw yet: a text area with marks or a
+    /// selection (`anchor` other than `caret`), which only a later stage
+    /// of MUI-059 draws (TA-59, CR-02).
     Unsupported,
     /// A grapheme cluster no embedded font has glyphs for, and the
     /// renderer refuses it: when the host chose [`MissingGlyphs::Refuse`],
@@ -474,7 +476,8 @@ pub enum DrawError {
     /// controls as visible escapes since MUI-057 and never gives it.
     ControlCharacter,
     /// The display is too small for the page: the column, the footer, the
-    /// buttons or the content area do not fit.
+    /// buttons or the content area do not fit, or a full view cannot show
+    /// every row of its text areas (MUI-059 TA-64).
     TooSmall,
     /// The canvas size is zero, or above [`MAX_TARGET_SIDE`] or
     /// [`MAX_TARGET_PIXELS`].
@@ -1001,7 +1004,21 @@ impl GraphicalRenderer {
         )
         .with_drawings(drawings)
         .with_fallbacks(plan.fallbacks.clone())
-        .with_carets(plan.entry_hits.clone())
+        .with_carets(
+            plan.entry_hits
+                .iter()
+                .map(|hit| {
+                    // A text area's rows on the canvas, as its box is.
+                    let dy = plan.view(hit.pane, page.offset).dy;
+                    let mut hit = hit.clone();
+                    for row in &mut hit.rows {
+                        row.top += dy;
+                        row.bottom += dy;
+                    }
+                    hit
+                })
+                .collect(),
+        )
     }
 
     /// The targets of a frame showing a row menu (MUI-068 CM-17): what is
@@ -1074,10 +1091,12 @@ impl GraphicalRenderer {
                 cursor_moved: controller.cursor_moved(),
                 cursor_answers: controller.cursor_answers(),
                 regions: frame.as_ref(),
+                goal: controller.area_goal(),
             },
             size,
         )?;
         controller.set_entry_scrolls(plan.entry_scrolls.clone());
+        controller.set_area_moves(plan.area_moves.clone());
         // Each pane scrolls apart: the controller's offset is the active
         // pane's, and it keeps the others' (MUI-070).
         controller.enter_pane(plan.pane_key);

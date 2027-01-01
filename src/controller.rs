@@ -105,6 +105,27 @@
 //! entry's box ([`Target::Entry`]) focuses it and puts the caret at the
 //! nearest grapheme-cluster boundary.
 //!
+//! # Text areas (MUI-059 stage 1)
+//!
+//! A text area is an entry of several lines, in the same zone and the same
+//! order as the text entries. Typing, Delete and Backspace are edits as in
+//! an entry, and an insert keeps its line breaks, normalised to LF, each
+//! TAB becoming one space (TA-11); [`paste_keys`](crate::paste_keys) splits a paste at grapheme
+//! clusters into inserts of at most
+//! [`manyui_core::MAX_AREA_INSERT_BYTES`] bytes (TA-13).
+//! Activate (Enter) inserts LF (TA-22) and never answers the screen; the
+//! platform must not send Activate for Ctrl+Enter or Primary+Enter in an
+//! area, which give nothing for now (TA-23 is left to the platform).
+//! Tab and Shift+Tab leave it. Previous and Next (Up and Down), `PageUp`,
+//! `PageDown`, Top and Bottom (Home and End of the visual row) move the caret
+//! by the rows this renderer drew in the frame on screen: each gives
+//! `Caret(To(n))` bound to that frame's revision, nothing before a frame
+//! drew the area or when the revision moved on, and is held behind edits
+//! in flight like Activate (TA-21). Up and Down keep the column they
+//! started from. A press puts the caret on the nearest boundary of the
+//! nearest drawn row. Keys of a later stage (selection, word moves) give
+//! nothing (TA-60).
+//!
 //! While edits are in flight (made on a document with a revision and not
 //! answered yet: each new revision of the screen counts one off), keys
 //! that would act on a value the person has not seen are held, as in the
@@ -402,15 +423,18 @@ pub enum RasterKey {
     LineDown,
     PageUp,
     PageDown,
-    /// Scroll to the top (Home). Text entry: the caret to its start.
+    /// Scroll to the top (Home). Text entry: the caret to its start. Text
+    /// area: the caret to the start of its visual row.
     Top,
-    /// Scroll to the bottom (End). Text entry: the caret to its end.
+    /// Scroll to the bottom (End). Text entry: the caret to its end. Text
+    /// area: the caret to the end of its visual row.
     Bottom,
     /// Act on the focus: select the selected enabled choice in the list,
     /// press the focused OK or Back, or activate the focused row or the
     /// selected tile once a frame drew it in view. In a text entry, the
     /// screen's Enter: what OK does when the screen draws it, else what
-    /// Enter does in the list.
+    /// Enter does in the list. In a text area, a line break (TA-22); the
+    /// platform sends it for plain Enter only, never for Ctrl+Enter.
     Activate,
     /// The user asked to leave this screen without choosing.
     Cancel,
@@ -426,9 +450,11 @@ pub enum RasterKey {
     /// An edit of the focused text entry (MUI-048); nothing when no entry
     /// has the focus. The platform decodes it: the text a printable key
     /// gives, an input method's committed text or a paste as `Insert`,
-    /// Backspace and Delete as theirs. An insert's line breaks become
-    /// spaces and its other control characters are removed first. What the
-    /// document refuses gives [`RasterOutcome::Continue`].
+    /// Backspace and Delete as theirs. In a text entry, an insert's line
+    /// breaks and TABs become spaces and its other control characters are
+    /// removed first; in a text area, its line breaks become LF, its TABs
+    /// spaces, and its other control characters are removed (TA-11). What
+    /// the document refuses gives [`RasterOutcome::Continue`].
     Edit(TextEdit),
     /// Give the key held while edits were in flight, once the host has
     /// answered them all ([`RasterController::release`]), else the select
@@ -610,33 +636,74 @@ pub(crate) enum Zone {
     Region(usize),
 }
 
-/// An enabled text entry the focus can rest on (MUI-048).
+/// An enabled text entry or text area the focus can rest on (MUI-048,
+/// MUI-059).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct EntryFocus {
     id: String,
-    /// Its index among the document's text entries ([`Target::Entry`]).
+    /// Its index among the document's text entries and areas
+    /// ([`Target::Entry`]).
     index: usize,
     /// Its caret in the document last followed.
     caret: u32,
+    /// A text area: Enter a line break, and the caret moves of TA-21.
+    area: bool,
 }
 
 /// How far a text entry's box was scrolled, in pixels, and where its caret
-/// was, in the last frame laid out with this state (MUI-048).
+/// was, in the last frame laid out with this state (MUI-048); for a text
+/// area, its first row shown and its height in rows (MUI-059 TA-61, TA-62):
+/// renderer state, never sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EntryScroll {
     /// The entry's widget ID.
     pub id: String,
     pub scroll: i32,
     pub caret: u32,
+    /// A text area's height in rows; 0 for a text entry.
+    pub rows: usize,
 }
 
 /// Where a pointer press puts the caret of one text entry's box: each
-/// caret position and its x on the canvas, as the frame drew it.
+/// caret position and its x on the canvas, as the frame drew it; for a
+/// text area, the same for each row drawn (MUI-059).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EntryHit {
     /// The entry's index, as in [`Target::Entry`].
     pub entry: usize,
     pub carets: Vec<(u32, i32)>,
+    /// A text area's rows in view, top to bottom, in content coordinates
+    /// as laid out; on the canvas in [`Targets`]. Empty for an entry.
+    pub rows: Vec<HitRow>,
+    /// The scrolling area it is in, as [`crate::layout::PlanTarget::pane`].
+    pub pane: usize,
+}
+
+/// One row of a text area drawn (MUI-059): its top and bottom, and each
+/// caret stop on it with its x on the canvas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HitRow {
+    pub top: i32,
+    pub bottom: i32,
+    pub carets: Vec<(u32, i32)>,
+}
+
+/// The caret moves of the focused text area as the frame laid out with
+/// this state drew it (MUI-059 TA-21), with its widget ID and the revision
+/// drawn: each the offset `Caret(To(n))` sends, `None` when the move would
+/// not move the caret, and the column Up and Down keep, in canvas pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AreaMoves {
+    pub id: String,
+    pub revision: Option<u64>,
+    pub up: Option<u32>,
+    pub down: Option<u32>,
+    pub page_up: Option<u32>,
+    pub page_down: Option<u32>,
+    /// The start and end of the caret's visual row.
+    pub home: Option<u32>,
+    pub end: Option<u32>,
+    pub goal: i32,
 }
 
 /// What lifts a guard set when an outcome was given on a document: the
@@ -751,15 +818,16 @@ pub(crate) fn collections(document: &Document) -> Vec<&Widget> {
         .collect()
 }
 
-/// The text entries of `document`, body then footer, in document order:
-/// the order of [`Target::Entry`]'s `entry` (MUI-048).
+/// The text entries and text areas of `document`, body then footer, in
+/// document order: the order of [`Target::Entry`]'s `entry` (MUI-048,
+/// MUI-059).
 pub(crate) fn text_entries(document: &Document) -> Vec<&Widget> {
     document
         .entries()
         .into_iter()
         .chain(document.footer_entries())
         .map(|entry| entry.widget)
-        .filter(|widget| matches!(widget, Widget::TextEntry { .. }))
+        .filter(|widget| matches!(widget, Widget::TextEntry { .. } | Widget::TextArea { .. }))
         .collect()
 }
 
@@ -779,6 +847,18 @@ fn enabled_entries(document: &Document) -> Vec<EntryFocus> {
                 id: id.clone(),
                 index,
                 caret: *caret,
+                area: false,
+            }),
+            Widget::TextArea {
+                id,
+                caret,
+                enabled: true,
+                ..
+            } => Some(EntryFocus {
+                id: id.clone(),
+                index,
+                caret: *caret,
+                area: true,
             }),
             _ => None,
         })
@@ -786,8 +866,8 @@ fn enabled_entries(document: &Document) -> Vec<EntryFocus> {
 }
 
 /// Committed text as an insert takes it (MUI-048): each line break, CR LF
-/// included, becomes a space, and every other control or bidirectional
-/// control character is removed.
+/// included, and each TAB becomes a space (the owner, 2026-12-31), and
+/// every other control or bidirectional control character is removed.
 fn insertable(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -800,11 +880,91 @@ fn insertable(text: &str) -> String {
                 out.push(' ');
             }
             '\n' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}' => out.push(' '),
+            '\t' => out.push(' '),
             c if c.is_control() || manyui_core::is_bidi_control(c) => {}
             c => out.push(c),
         }
     }
     out
+}
+
+/// Committed or pasted text as an insert into a text area takes it
+/// (MUI-059 TA-11): CR LF, CR, NEL, U+2028 and U+2029 become LF, each TAB
+/// one space (the owner, 2026-12-31), and every other control or
+/// bidirectional control character is removed, as for a text entry.
+fn area_insertable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            '\n' | '\u{85}' | '\u{2028}' | '\u{2029}' => out.push('\n'),
+            '\t' => out.push(' '),
+            c if c.is_control() || manyui_core::is_bidi_control(c) => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The keys a paste gives (MUI-059 TA-11, TA-13; MUI-048), in order, each
+/// to be handed to the gate in turn: the text with CR LF, CR, NEL, U+2028
+/// and U+2029 turned into LF, each TAB into one space and every other
+/// control removed, cut at
+/// grapheme-cluster boundaries into inserts of at most
+/// [`manyui_core::MAX_AREA_INSERT_BYTES`] (a cluster longer than that alone
+/// is cut between its scalar values). A text area takes each as it is; a
+/// text entry turns each line break into a space, as for any insert, and
+/// refuses an insert longer than [`manyui_core::MAX_INSERT_BYTES`], so that
+/// a paste into an entry is never cut. Nothing for an empty paste.
+pub fn paste_keys(text: &str) -> Vec<RasterKey> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let limit = manyui_core::MAX_AREA_INSERT_BYTES;
+    let normal = area_insertable(text);
+    let mut inserts = Vec::new();
+    let mut current = String::new();
+    for cluster in normal.graphemes(true) {
+        if current.len() + cluster.len() > limit && !current.is_empty() {
+            inserts.push(std::mem::take(&mut current));
+        }
+        if cluster.len() > limit {
+            for c in cluster.chars() {
+                if current.len() + c.len_utf8() > limit {
+                    inserts.push(std::mem::take(&mut current));
+                }
+                current.push(c);
+            }
+            continue;
+        }
+        current.push_str(cluster);
+    }
+    if !current.is_empty() {
+        inserts.push(current);
+    }
+    inserts
+        .into_iter()
+        .map(|text| RasterKey::Edit(TextEdit::Insert(text)))
+        .collect()
+}
+
+/// Whether `key` is a caret move of a text area computed from the frame
+/// on screen (MUI-059 TA-21): Up, Down, Page Up, Page Down, and Home and
+/// End of the visual row.
+fn computed_move(key: &RasterKey) -> bool {
+    matches!(
+        key,
+        RasterKey::Previous
+            | RasterKey::Next
+            | RasterKey::PageUp
+            | RasterKey::PageDown
+            | RasterKey::Top
+            | RasterKey::Bottom
+    )
 }
 
 /// The ID of item `index` of a tree, table or tiles, and for a tree row
@@ -922,6 +1082,13 @@ pub struct RasterController {
     /// A wheel step past the rows a windowed tree or table holds asked for
     /// more (MUI-026): where the scroll goes on once they arrive.
     anchor: Option<Anchor>,
+    /// The focused text area's caret moves as the frame laid out with this
+    /// state drew them (MUI-059 TA-21).
+    area_moves: Option<AreaMoves>,
+    /// The column Up and Down keep in a text area while they are pressed
+    /// one after the other, so that the caret comes back to it past a
+    /// shorter row.
+    area_goal: Option<i32>,
     /// Per tree, table or tiles, in document order, as the frame laid out
     /// with this state drew them in the controller's scrolling area: the
     /// top of its first and of its last held row, in pixels from the top
@@ -1389,6 +1556,28 @@ impl RasterController {
         }
     }
 
+    /// The widget ID of the focused text area (MUI-059).
+    pub fn focused_area(&self) -> Option<&str> {
+        match self.zone {
+            Zone::Entry(at) => self
+                .entries
+                .get(at)
+                .filter(|entry| entry.area)
+                .map(|entry| entry.id.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The column Up and Down keep in the focused text area (TA-21).
+    pub(crate) fn area_goal(&self) -> Option<i32> {
+        self.area_goal
+    }
+
+    /// Record the focused text area's caret moves as a frame laid them out.
+    pub(crate) fn set_area_moves(&mut self, moves: Option<AreaMoves>) {
+        self.area_moves = moves;
+    }
+
     /// The key held while edits are in flight, if any (MUI-048).
     pub fn held_key(&self) -> Option<&RasterKey> {
         self.held.as_ref()
@@ -1501,6 +1690,11 @@ impl RasterController {
     /// Cancel and Interrupt.
     fn holds(&self, key: &RasterKey) -> bool {
         match key {
+            // A text area's Up, Down, Page Up, Page Down, Home and End are
+            // `Caret(To(n))`, computed from the frame on screen and bound
+            // to its revision: held until that frame shows the answers
+            // (MUI-059 TA-21).
+            key if computed_move(key) && self.focused_area().is_some() => true,
             // A splitter's moves change no decision (MUI-070 LR-27).
             RasterKey::Activate if matches!(self.zone, Zone::Splitter(_)) => false,
             RasterKey::Press(Target::Splitter(_) | Target::Region(_)) => false,
@@ -2247,10 +2441,67 @@ impl RasterController {
         }
     }
 
+    /// A key while the text area `at` has the focus (MUI-059): edits and
+    /// caret moves by cluster as in a text entry, an insert normalised to
+    /// LF (TA-11); Up, Down, Page Up, Page Down, and Top and Bottom, which
+    /// go to the start and end of the visual row, give `Caret(To(n))`
+    /// computed from the layout of the frame laid out with this state, only
+    /// once it drew this area focused on the revision shown, and nothing
+    /// when the caret would not move (TA-21). The edits of stage 2 give
+    /// nothing (TA-60).
+    fn area_key(&mut self, document: &Document, at: usize, key: &RasterKey) -> RasterOutcome {
+        let Some(id) = self.entries.get(at).map(|entry| entry.id.clone()) else {
+            return RasterOutcome::Continue;
+        };
+        let edit = match key {
+            RasterKey::Edit(TextEdit::Insert(text)) => {
+                let text = area_insertable(text);
+                if text.is_empty() {
+                    return RasterOutcome::Continue;
+                }
+                TextEdit::Insert(text)
+            }
+            RasterKey::Edit(edit) if edit.is_stage_two() => return RasterOutcome::Continue,
+            RasterKey::Edit(edit) => edit.clone(),
+            RasterKey::Left => TextEdit::Caret(CaretMove::Left),
+            RasterKey::Right => TextEdit::Caret(CaretMove::Right),
+            RasterKey::ZoomOut => TextEdit::Backspace,
+            key if computed_move(key) => {
+                let drawn = self.drawn;
+                let Some(moves) = self.area_moves.as_ref().filter(|moves| {
+                    drawn && moves.id == id && moves.revision == document.revision()
+                }) else {
+                    return RasterOutcome::Continue;
+                };
+                let (target, goal) = match key {
+                    RasterKey::Previous => (moves.up, Some(moves.goal)),
+                    RasterKey::Next => (moves.down, Some(moves.goal)),
+                    RasterKey::PageUp => (moves.page_up, Some(moves.goal)),
+                    RasterKey::PageDown => (moves.page_down, Some(moves.goal)),
+                    RasterKey::Top => (moves.home, None),
+                    _ => (moves.end, None),
+                };
+                if goal.is_some() {
+                    self.area_goal = goal;
+                }
+                let Some(target) = target else {
+                    return RasterOutcome::Continue;
+                };
+                TextEdit::Caret(CaretMove::To(target))
+            }
+            _ => return RasterOutcome::Continue,
+        };
+        self.reveal = true;
+        self.entry_intent(document, at, edit)
+    }
+
     /// A key while the text entry `at` has the focus (MUI-048): edits and
     /// caret moves give an entry intent when the document accepts it, the
     /// page keys scroll, and Up, Down and sorting do nothing.
     fn entry_key(&mut self, document: &Document, at: usize, key: &RasterKey) -> RasterOutcome {
+        if self.entries.get(at).is_some_and(|entry| entry.area) {
+            return self.area_key(document, at, key);
+        }
         let edit = match key {
             RasterKey::Edit(TextEdit::Insert(text)) => {
                 let text = insertable(text);
@@ -2480,6 +2731,8 @@ impl Controller for RasterController {
             kept_entry: None,
             kept_moved: false,
             anchor: None,
+            area_moves: None,
+            area_goal: None,
             row_edges: Vec::new(),
         };
         if marked.is_some() {
@@ -2521,6 +2774,15 @@ impl Controller for RasterController {
             // Meant for the menu, which this revision closed (CM-13).
             return Ok(RasterOutcome::Continue);
         }
+        // In a text area, Enter inserts a line break (MUI-059 TA-22): an
+        // edit, never held, never the screen's Enter.
+        let in_area = self.focused_area().is_some();
+        let key = match key {
+            RasterKey::Activate if in_area && self.menu.is_none() => {
+                RasterKey::Edit(TextEdit::Insert("\n".into()))
+            }
+            key => key,
+        };
         if self.edits_in_flight == 0 {
             // Held, then not released before this key: the person has gone
             // on, so it is dropped rather than acted on late.
@@ -2534,6 +2796,15 @@ impl Controller for RasterController {
             let outcome = self.menu_key(document, key);
             self.sync_index(document);
             return Ok(outcome);
+        }
+        // Up and Down keep their column in a text area only one after the
+        // other (TA-21).
+        let vertical = matches!(
+            key,
+            RasterKey::Previous | RasterKey::Next | RasterKey::PageUp | RasterKey::PageDown
+        );
+        if !(in_area && vertical) {
+            self.area_goal = None;
         }
         if acknowledges(self.zone, &key) {
             self.cursor_moved = false;
@@ -2837,13 +3108,39 @@ impl Targets {
     }
 
     /// The caret position of text entry `entry` nearest canvas column `x`,
-    /// as this frame drew its box.
-    fn caret_at(&self, entry: usize, x: u32) -> Option<u32> {
+    /// as this frame drew its box; in a text area, on the row drawn at
+    /// canvas row `y`, else the nearest row drawn (MUI-059).
+    fn caret_at(&self, entry: usize, x: u32, y: u32) -> Option<u32> {
         let hit = self.carets.iter().find(|hit| hit.entry == entry)?;
-        hit.carets
+        let y = i64::from(y);
+        let carets = match hit.rows.as_slice() {
+            [] => &hit.carets,
+            rows => {
+                let distance = |row: &HitRow| {
+                    if y < i64::from(row.top) {
+                        i64::from(row.top) - y
+                    } else if y >= i64::from(row.bottom) {
+                        y - i64::from(row.bottom) + 1
+                    } else {
+                        0
+                    }
+                };
+                &rows.iter().min_by_key(|row| distance(row))?.carets
+            }
+        };
+        carets
             .iter()
             .min_by_key(|(_, at)| (i64::from(*at) - i64::from(x)).abs())
             .map(|(caret, _)| *caret)
+    }
+
+    /// The rows of text area `entry` drawn, on the canvas.
+    #[cfg(test)]
+    pub(crate) fn area_rows(&self, entry: usize) -> &[HitRow] {
+        self.carets
+            .iter()
+            .find(|hit| hit.entry == entry)
+            .map_or(&[], |hit| hit.rows.as_slice())
     }
 
     pub(crate) fn with_fallbacks(
@@ -2900,7 +3197,7 @@ impl Targets {
         Some(match target {
             Target::Entry { entry, caret } => Target::Entry {
                 entry,
-                caret: self.caret_at(entry, x).unwrap_or(caret),
+                caret: self.caret_at(entry, x, y).unwrap_or(caret),
             },
             other => other,
         })
