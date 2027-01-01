@@ -46,15 +46,19 @@
 //! the list, does not. With no cursor that answers and an enabled first
 //! choice, the first Enter or OK puts the cursor on that choice and shows
 //! it, and the next one acts (KG-08d). The owner confirmed this reading of
-//! a cursor on 2026-12-31: [`answers`] holds it. On a screen marked OK, a
-//! revision puts a cursor nobody chose (the first enabled choice this
-//! controller took, a revision's fallback, Tab into the list) on its own
-//! first enabled choice, so that a first choice it enables answers again.
-//! That is no move of KG-08d (the owner, 2027-01-01): the first Enter, OK
-//! or Primary+Enter takes it at once, unless the frame on screen did not
-//! draw it whole in view, where the first press shows it (KG-08a). A cursor
-//! the person or the host chose stays where it is, and a revision that
-//! moves it is still confirmed first (KG-08d).
+//! a cursor on 2026-12-31: [`answers`] holds it. On a screen marked OK,
+//! while a text entry or area or OK has the focus, a revision puts a cursor
+//! nobody chose (the first enabled choice this controller took, a
+//! revision's fallback, Tab into the list) on its own first enabled choice,
+//! so that a first choice it enables answers again. From there, that is no
+//! move of KG-08d (the owner, 2027-01-01): the first Enter, OK or
+//! Primary+Enter takes it at once, unless the frame on screen did not draw
+//! it whole in view, where the first press shows it (KG-08a). While the
+//! list has the focus, its cursor is kept by ID while its choice is
+//! enabled, and every move a revision makes is confirmed first there, as
+//! on any screen (Installer's review). A cursor the person or the host
+//! chose stays where it is, and a revision that moves it is confirmed
+//! first from everywhere (KG-08d).
 //!
 //! # Show, then act (KG-08a, KG-08c, KG-08d)
 //!
@@ -1070,6 +1074,12 @@ pub struct RasterController {
     /// then only confirms where it went, and the dot is not drawn until
     /// then (KG-08d, the owner, 2026-12-26).
     cursor_moved: bool,
+    /// That move was a revision's re-placing a cursor nobody chose (see
+    /// [`Self::follow`]): OK and Enter in a text entry or area need no
+    /// confirmation of it (the owner, 2027-01-01), the list still does.
+    /// Meaningful only while `cursor_moved`; read through
+    /// [`Self::cursor_moved`].
+    cursor_placed: bool,
     /// The choice, by ID, that the person put the list's cursor on on
     /// purpose: an arrow or a press on its row, or the host's focus for
     /// the person's key or its initial focus on it. While the cursor is on
@@ -1182,9 +1192,10 @@ struct Anchor {
 /// since an action (MUI-051) acts only from the list itself; from Back, or a tree, table or tiles,
 /// never. Never either while `moved`: a revision moved the cursor there
 /// and no key of the person's has acknowledged it, so that Enter or OK
-/// only confirms it (KG-08d). A cursor nobody chose that a revision puts on
-/// the first enabled choice of a screen marked OK is not `moved` (the
-/// owner, 2027-01-01): it is picked, and marked, at once. The one rule for what activation picks, for
+/// only confirms it (KG-08d). From a text entry or area and from OK, a
+/// cursor nobody chose that a revision placed is not `moved`
+/// ([`RasterController::cursor_moved`], the owner, 2027-01-01): it is
+/// picked, and marked, at once; from the list it is. The one rule for what activation picks, for
 /// the radio dot that marks the cursor and for the accessibility tree's
 /// selected row, so that the three agree (the owner, 2026-12-26). A cursor
 /// not drawn whole in view is still picked: Enter or OK scrolls to it
@@ -1306,8 +1317,9 @@ impl RasterController {
                 None => {
                     self.zone = Zone::Choices;
                     self.kept_entry = id;
-                    self.kept_moved = self.cursor_moved;
+                    self.kept_moved = self.cursor_moved && !self.cursor_placed;
                     self.cursor_moved = self.selected.is_some();
+                    self.cursor_placed = false;
                 }
             }
         } else if self.zone == Zone::Choices {
@@ -1317,6 +1329,7 @@ impl RasterController {
                 self.zone = Zone::Entry(at);
                 self.kept_entry = None;
                 self.cursor_moved = self.kept_moved;
+                self.cursor_placed = false;
             }
         }
         self.entries = entries;
@@ -1385,31 +1398,44 @@ impl RasterController {
                     .iter()
                     .position(|choice| choice.id == id && choice.enabled)
             });
-            // On a screen marked OK, a cursor nobody put there on purpose
-            // (this controller's first enabled choice, the fallback of a
-            // revision, Tab into the list) follows the first enabled choice
-            // of the revision: a first choice enabled by the revision is
-            // the screen's answer again (MUI-052), and the dot, the
-            // selected row and what OK takes stay one (the owner,
-            // 2026-12-26). A cursor the person or the host chose is kept.
+            // A cursor nobody chose: not the person's (an arrow, a press),
+            // nor the host's (its focus, its initial focus): this
+            // controller's first enabled choice, a revision's fallback, Tab
+            // into the list.
             let chosen = before.is_some() && self.chosen_cursor == before;
-            let replaced = document.has_ok() && before.is_some() && !chosen;
-            let kept = kept.filter(|_| !replaced);
+            let nobody_chose = before.is_some() && !chosen;
+            // A move of KG-08d not confirmed yet, which a later revision
+            // does not lift.
+            let pending = self.cursor_moved && !self.cursor_placed;
+            // On a screen marked OK, while the focus is where Enter is the
+            // screen's (a text entry or area) or on OK, such a cursor follows
+            // the first enabled choice of the revision, so that a first
+            // choice the revision enables is the screen's answer again
+            // (MUI-052, the owner, 2027-01-01). While the list has the
+            // focus, the cursor is the person's to see: kept by ID while
+            // its choice is enabled, as on any screen.
+            let away = matches!(self.zone, Zone::Entry(_) | Zone::Ok);
+            let replace = document.has_ok() && nobody_chose && away;
+            let kept = kept.filter(|_| !replace);
             self.selected = kept.or_else(|| first_enabled(&screen));
             // The revision, not the person, put the cursor on another
             // choice: Enter or OK confirms it before acting on it (KG-08d).
             // A cursor kept by ID, even one moved to another row, is the
-            // person's. A cursor nobody chose, re-placed on a screen marked
-            // OK, is no such move (the owner, 2027-01-01): it was never the
-            // person's, so the next Enter or OK takes the first choice at
-            // once, once a frame draws it whole in view (KG-08a). A move
-            // not confirmed yet stays so.
+            // person's. In the list this holds for every move. A move of a
+            // cursor nobody chose, with no other move pending, is marked
+            // placed: OK and Enter in a text entry or area take it at once,
+            // once a frame draws it whole in view (KG-08a). To narrow the
+            // exemption to a cursor that answered nothing before the
+            // revision (on no choice, an action or a disabled one), add
+            // that condition to `placed` alone.
             let after = self
                 .selected
                 .and_then(|index| screen.choices.get(index))
                 .map(|choice| choice.id.as_str());
-            if after != before.as_deref() && !replaced {
+            if after != before.as_deref() {
+                let placed = nobody_chose && !pending;
                 self.cursor_moved = after.is_some();
+                self.cursor_placed = self.cursor_moved && placed;
                 // While an entry is lost, the state given back with it
                 // (KG-08d): this move stays one the person did not make.
                 if self.kept_entry.is_some() {
@@ -1596,9 +1622,13 @@ impl RasterController {
     }
 
     /// Whether a revision moved the list's cursor and no key of the
-    /// person's has acknowledged it since (KG-08d).
+    /// person's has acknowledged it since (KG-08d), as the focused zone
+    /// sees it: from a text entry or area and from OK, a cursor a revision
+    /// placed where nobody chose is not a move to confirm (the owner,
+    /// 2027-01-01); from the list it is. What activation picks, the dot and
+    /// the accessibility tree all read this, so that they agree.
     pub(crate) fn cursor_moved(&self) -> bool {
-        self.cursor_moved
+        self.cursor_moved && !(self.cursor_placed && matches!(self.zone, Zone::Entry(_) | Zone::Ok))
     }
 
     /// Whether the list's cursor is the screen's answer for OK and Enter in
@@ -1966,7 +1996,7 @@ impl RasterController {
                     .filter(|choice| choice.enabled)
                     .map(|choice| choice.id.clone());
                 if let Some(id) = cursor.clone() {
-                    if picks_cursor(document, self.zone, &id, self.cursor_moved, answers) {
+                    if picks_cursor(document, self.zone, &id, self.cursor_moved(), answers) {
                         if self.cursor_hidden {
                             // Not drawn whole in view: show it first, and
                             // act on the next press, once it is seen.
@@ -2798,6 +2828,7 @@ impl Controller for RasterController {
             reveal_cursor: false,
             cursor_hidden: false,
             cursor_moved: false,
+            cursor_placed: false,
             chosen_cursor,
             entries,
             scrolls: Vec::new(),
@@ -3036,6 +3067,10 @@ impl Controller for RasterController {
             _ if after != before.as_deref() => after.is_some(),
             _ => self.cursor_moved,
         };
+        if moved != self.cursor_moved || after != before.as_deref() {
+            // The host's move, or the person's: never one nobody chose.
+            self.cursor_placed = false;
+        }
         self.cursor_moved = moved;
         // The host's focus is chosen on purpose for the person's key, and
         // whenever it moves the cursor: a revision's is confirmed first

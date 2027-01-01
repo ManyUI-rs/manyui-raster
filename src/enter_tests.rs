@@ -643,3 +643,142 @@ fn a_first_choice_enabled_below_the_fold_is_still_revealed_first() {
         assert_eq!(gate.handle(key.clone()), selects("send"), "{key:?}");
     }
 }
+
+/// Installer's review of the exemption: while the list has the focus, a
+/// revision's move of a cursor nobody chose is still confirmed first
+/// (KG-08d), and a cursor whose choice stays enabled is kept by ID, on a
+/// screen marked OK as on any other. `entry`: the person came into the list
+/// by Tab from an entry.
+fn list_at(entry: bool, choices: Vec<Widget>, action: Option<&str>) -> Document {
+    let mut children = Vec::new();
+    if entry {
+        children.push(self::entry("host"));
+    }
+    children.extend(choices);
+    let root = Widget::Group {
+        id: "root".into(),
+        label: String::new(),
+        children,
+    };
+    let mut document = Document::new("form".into(), "Form".into(), root)
+        .unwrap()
+        .with_ok();
+    if let Some(action) = action {
+        document = document.with_action(action).unwrap();
+    }
+    document
+}
+
+fn into_list(renderer: &mut GraphicalRenderer, document: Document, entry: bool) -> ControllerGate {
+    let mut gate = shown(renderer, document);
+    if entry {
+        gate.handle(RasterKey::NextZone).unwrap();
+        present(renderer, &mut gate);
+    }
+    assert!(renderer
+        .accessibility()
+        .focus()
+        .unwrap()
+        .key
+        .starts_with("choice:"));
+    gate
+}
+
+/// A case: its name, the choices before and after the revision, the
+/// action among them, and the choice the cursor falls to.
+type Case = (
+    &'static str,
+    Vec<Widget>,
+    Vec<Widget>,
+    Option<&'static str>,
+    &'static str,
+);
+
+#[test]
+fn in_the_list_a_revision_moving_a_cursor_nobody_chose_is_confirmed_first() {
+    // A and E: Clear disabled, the cursor falls to Abort, an action; B: a
+    // disabled; D: a removed, the cursor falls to b.
+    let a_b = |a: Option<bool>| {
+        let mut choices = Vec::new();
+        if let Some(enabled) = a {
+            choices.push(choice("a", enabled));
+        }
+        choices.push(choice("b", true));
+        choices
+    };
+    let cases: Vec<Case> = vec![
+        (
+            "A",
+            vec![choice("clear", true), choice("abort", true)],
+            vec![choice("clear", false), choice("abort", true)],
+            Some("abort"),
+            "abort",
+        ),
+        ("B", a_b(Some(true)), a_b(Some(false)), None, "b"),
+        ("D", a_b(Some(true)), a_b(None), None, "b"),
+    ];
+    for (name, first, second, action, fallback) in cases {
+        for entry in [false, true] {
+            let mut renderer = renderer();
+            let doc = list_at(entry, first.clone(), action).with_revision(1);
+            let mut gate = into_list(&mut renderer, doc, entry);
+            gate.replace_document(list_at(entry, second.clone(), action).with_revision(2));
+            present(&mut renderer, &mut gate);
+            assert_eq!(gate.focused_choice(), Some(fallback), "{name} {entry}");
+            assert!(!marked(&renderer, fallback), "{name} {entry}");
+            assert_eq!(
+                gate.handle(RasterKey::Activate),
+                nothing(),
+                "{name} {entry}"
+            );
+            present(&mut renderer, &mut gate);
+            // An action is a button, which has no dot.
+            assert_eq!(
+                marked(&renderer, fallback),
+                action.is_none(),
+                "{name} {entry}"
+            );
+            assert_eq!(
+                gate.handle(RasterKey::Activate),
+                selects(fallback),
+                "{name} {entry}"
+            );
+        }
+    }
+}
+
+#[test]
+fn in_the_list_a_cursor_nobody_chose_is_kept_by_id_when_a_choice_comes_first() {
+    // C, and F after Tab from an entry: a new choice above a, still
+    // enabled: the cursor stays on a, and Enter takes a at once.
+    for entry in [false, true] {
+        let mut renderer = renderer();
+        let first = vec![choice("a", true), choice("b", true)];
+        let second = vec![choice("new", true), choice("a", true), choice("b", true)];
+        let mut gate = into_list(
+            &mut renderer,
+            list_at(entry, first, None).with_revision(1),
+            entry,
+        );
+        gate.replace_document(list_at(entry, second, None).with_revision(2));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("a"), "{entry}");
+        assert!(marked(&renderer, "a"), "{entry}");
+        assert_eq!(gate.handle(RasterKey::Activate), selects("a"), "{entry}");
+    }
+    // From the entry instead, as the owner decided on 2027-01-01: the
+    // cursor nobody chose follows the first choice, taken at once.
+    let mut renderer = renderer();
+    let first = vec![choice("a", true), choice("b", true)];
+    let second = vec![choice("new", true), choice("a", true), choice("b", true)];
+    let mut gate = shown(&mut renderer, list_at(true, first, None).with_revision(1));
+    focus_on(&renderer, "widget:host");
+    gate.replace_document(list_at(true, second, None).with_revision(2));
+    present(&mut renderer, &mut gate);
+    assert_eq!(gate.focused_choice(), Some("new"));
+    assert!(marked(&renderer, "new"));
+    for key in [RasterKey::Activate, RasterKey::PrimaryEnter] {
+        assert_eq!(gate.handle(key), selects("new"));
+        present(&mut renderer, &mut gate);
+    }
+}
