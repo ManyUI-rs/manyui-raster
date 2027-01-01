@@ -46,7 +46,27 @@
 //! the list, does not. With no cursor that answers and an enabled first
 //! choice, the first Enter or OK puts the cursor on that choice and shows
 //! it, and the next one acts (KG-08d). The owner confirmed this reading of
-//! a cursor on 2026-12-31: [`answers`] holds it.
+//! a cursor on 2026-12-31: [`answers`] holds it. On a screen marked OK,
+//! while a text entry or area or OK has the focus, a revision that changes
+//! the screen's choices puts a cursor nobody chose (the first enabled choice this controller took, a
+//! revision's fallback, Tab into the list) on its own first enabled choice,
+//! so that a first choice it enables answers again (KG-08e). When no choice
+//! answered before the revision, on the document that was on screen (the
+//! cursor on none, on an action, on a
+//! disabled choice, or on one OK would not take), that is no move of
+//! KG-08d from there (the owner, 2027-01-01): the first Enter, OK or
+//! Primary+Enter takes it at once, unless the frame on screen did not draw
+//! it whole in view, where the first press shows it (KG-08a). When a choice
+//! answered, its dot shown, the move is one of KG-08d: the first press
+//! shows where the cursor went, the next acts. While the
+//! list has the focus, its cursor is kept by ID while its choice is
+//! enabled, and every move a revision makes is confirmed first there, as
+//! on any screen (Installer's review); back in a field or on OK with a
+//! cursor nobody chose that no revision placed, the first press puts the
+//! cursor on an enabled first option and shows it, and the next acts, as
+//! with any cursor that answers nothing (KG-08e). A cursor the person or the host
+//! chose stays where it is, and a revision that moves it is confirmed
+//! first from everywhere (KG-08d).
 //!
 //! # Show, then act (KG-08a, KG-08c, KG-08d)
 //!
@@ -105,6 +125,14 @@
 //! entry's box ([`Target::Entry`]) focuses it and puts the caret at the
 //! nearest grapheme-cluster boundary.
 //!
+//! [`RasterKey::PrimaryEnter`] (Primary+Enter) in a text entry is
+//! Activate there (MUI-059 TA-23a), by the same path, except that it does
+//! nothing at all in a document holding a `SecretEntry` (MK-06). Outside
+//! a text entry or area it does nothing.
+//!
+//! Each frame laid out gives the caret bar of the focused entry or area as
+//! drawn ([`RasterPage::caret`]), for the input method's candidates.
+//!
 //! # Text areas (MUI-059 stage 1)
 //!
 //! A text area is an entry of several lines, in the same zone and the same
@@ -115,7 +143,8 @@
 //! [`manyui_core::MAX_AREA_INSERT_BYTES`] bytes (TA-13).
 //! Activate (Enter) inserts LF (TA-22) and never answers the screen; the
 //! platform must not send Activate for Ctrl+Enter or Primary+Enter in an
-//! area, which give nothing for now (TA-23 is left to the platform).
+//! area. Primary+Enter is [`RasterKey::PrimaryEnter`], the screen's OK
+//! (TA-23): what Activate does in a text entry, never a line break.
 //! Tab and Shift+Tab leave it. Previous and Next (Up and Down), `PageUp`,
 //! `PageDown`, Top and Bottom (Home and End of the visual row) move the caret
 //! by the rows this renderer drew in the frame on screen: each gives
@@ -129,8 +158,9 @@
 //! While edits are in flight (made on a document with a revision and not
 //! answered yet: each new revision of the screen counts one off), keys
 //! that would act on a value the person has not seen are held, as in the
-//! text console: Activate, `ZoomOut` outside an entry, a press that acts,
-//! and the shortcuts and standard commands' keys. Only the latest is
+//! text console: Activate, [`RasterKey::PrimaryEnter`], `ZoomOut` outside
+//! an entry, a press that acts, and the shortcuts and standard commands'
+//! keys. Only the latest is
 //! kept; an edit drops it, and so does a focus move by the person (Tab,
 //! F6, an arrow that moves the cursor or the focused row, a press that
 //! focuses elsewhere), so that it never acts on where the focus went;
@@ -434,7 +464,8 @@ pub enum RasterKey {
     /// selected tile once a frame drew it in view. In a text entry, the
     /// screen's Enter: what OK does when the screen draws it, else what
     /// Enter does in the list. In a text area, a line break (TA-22); the
-    /// platform sends it for plain Enter only, never for Ctrl+Enter.
+    /// platform sends it for plain Enter only, never for Ctrl+Enter or
+    /// Primary+Enter, which are [`Self::PrimaryEnter`].
     Activate,
     /// The user asked to leave this screen without choosing.
     Cancel,
@@ -473,6 +504,29 @@ pub enum RasterKey {
     /// Enter itself sends it through
     /// [`crate::HostActivation::reveal_focused_choice`].
     ShowCursor,
+    /// Primary+Enter (Ctrl+Enter, Cmd+Enter on macOS) while a text entry
+    /// or a text area has the focus: the screen's OK (MUI-059 TA-23,
+    /// TA-23a). It is the act of [`Self::Activate`] in a text entry, by the
+    /// same path and with the same guards: only on a screen marked
+    /// `with_ok()`, the screen's answer ([`RasterOutcome::Select`] of the
+    /// first choice when it is enabled and not an action, or of a cursor
+    /// the person put on a choice), the first press only showing a cursor
+    /// that is not seen or that no choice answers yet (KG-08a, KG-08d),
+    /// [`RasterOutcome::Confirm`] on a screen without choices; an action,
+    /// which a gate gives only on the frame on screen. It never inserts a
+    /// line break.
+    ///
+    /// It gives nothing at all on a screen not marked `with_ok()`, in a
+    /// document holding a `SecretEntry` anywhere (MK-06), while the row
+    /// menu is open, and while anything but a text entry or a text area
+    /// has the focus: outside a field it is no Enter (until MK-07c, an
+    /// action's Primary+Enter, which would come as [`Self::Shortcut`]).
+    /// While edits are in flight it is held as Activate is, released by
+    /// [`Self::ReleaseHeld`] once they are answered, and dropped by an
+    /// edit or a focus move. The platform sends it once per press, never
+    /// on auto-repeat (a held key would show the cursor, then act), and
+    /// never while an input method composes (TA-53).
+    PrimaryEnter,
     /// Open the menu of the focused row or tile (MUI-068 CM-03): the
     /// platform gives it for Shift+F10, the Menu key and AccessKit's
     /// `ShowContextMenu` on a row, never for a printable key. It opens
@@ -615,6 +669,15 @@ pub struct RasterPage {
     /// then only shows it; a host that acts on Enter itself must not act
     /// (KG-08c, [`crate::HostActivation`]).
     pub cursor_unseen: bool,
+    /// The caret of the focused text entry or text area, as this frame drew
+    /// it: the bar, in canvas pixels (physical, as every rectangle of the
+    /// frame), clipped to the field's box and to its scrolling area
+    /// (MUI-048, MUI-059 TA-53). Where the platform puts an input method's
+    /// candidates. It is the bar drawn, so it agrees with the screen on a
+    /// row that mixes directions. `None` when no entry or area has the
+    /// focus, when the frame draws no caret for it (an entry drawn as text
+    /// in a narrow column), and when the caret is out of view.
+    pub caret: Option<PixelRect>,
 }
 
 /// Where the focus is.
@@ -1019,6 +1082,18 @@ pub struct RasterController {
     /// then only confirms where it went, and the dot is not drawn until
     /// then (KG-08d, the owner, 2026-12-26).
     cursor_moved: bool,
+    /// That move was a revision's re-placing a cursor nobody chose, when no
+    /// choice answered before it (see [`Self::follow`]): OK and Enter in a text entry or area need no
+    /// confirmation of it (the owner, 2027-01-01), the list still does.
+    /// Meaningful only while `cursor_moved`; read through
+    /// [`Self::cursor_moved`].
+    cursor_placed: bool,
+    /// Of the document last followed: whether it was marked OK, and the
+    /// IDs of its choices that are actions (MUI-051). Whether a choice
+    /// answered before a revision is decided on the document that was on
+    /// screen, not on the revision (KG-08e).
+    shown_ok: bool,
+    shown_actions: Vec<String>,
     /// The choice, by ID, that the person put the list's cursor on on
     /// purpose: an arrow or a press on its row, or the host's focus for
     /// the person's key or its initial focus on it. While the cursor is on
@@ -1131,7 +1206,11 @@ struct Anchor {
 /// since an action (MUI-051) acts only from the list itself; from Back, or a tree, table or tiles,
 /// never. Never either while `moved`: a revision moved the cursor there
 /// and no key of the person's has acknowledged it, so that Enter or OK
-/// only confirms it (KG-08d). The one rule for what activation picks, for
+/// only confirms it (KG-08d). From a text entry or area and from OK, a
+/// cursor nobody chose that a revision placed when no choice answered is
+/// not `moved`
+/// ([`RasterController::cursor_moved`], the owner, 2027-01-01): it is
+/// picked, and marked, at once; from the list it is. The one rule for what activation picks, for
 /// the radio dot that marks the cursor and for the accessibility tree's
 /// selected row, so that the three agree (the owner, 2026-12-26). A cursor
 /// not drawn whole in view is still picked: Enter or OK scrolls to it
@@ -1253,8 +1332,9 @@ impl RasterController {
                 None => {
                     self.zone = Zone::Choices;
                     self.kept_entry = id;
-                    self.kept_moved = self.cursor_moved;
+                    self.kept_moved = self.cursor_moved && !self.cursor_placed;
                     self.cursor_moved = self.selected.is_some();
+                    self.cursor_placed = false;
                 }
             }
         } else if self.zone == Zone::Choices {
@@ -1264,6 +1344,7 @@ impl RasterController {
                 self.zone = Zone::Entry(at);
                 self.kept_entry = None;
                 self.cursor_moved = self.kept_moved;
+                self.cursor_placed = false;
             }
         }
         self.entries = entries;
@@ -1332,17 +1413,60 @@ impl RasterController {
                     .iter()
                     .position(|choice| choice.id == id && choice.enabled)
             });
+            // A cursor nobody chose: not the person's (an arrow, a press),
+            // nor the host's (its focus, its initial focus): none, this
+            // controller's first enabled choice, a revision's fallback, Tab
+            // into the list.
+            let chosen = before.is_some() && self.chosen_cursor == before;
+            let nobody_chose = !chosen;
+            // A move of KG-08d not confirmed yet, which a later revision
+            // does not lift.
+            let pending = self.cursor_moved && !self.cursor_placed;
+            // Whether a choice answered OK and Enter in a text entry before
+            // this revision: on the document that was on screen, marked OK,
+            // the cursor on an enabled option that is the screen's answer
+            // ([`answers`]), its dot drawn from there.
+            let answered = self.shown_ok
+                && self.selected.is_some_and(|index| {
+                    self.screen.choices.get(index).is_some_and(|choice| {
+                        choice.enabled
+                            && !self.shown_actions.contains(&choice.id)
+                            && answers(&self.screen, index, self.chosen_cursor.as_deref())
+                    })
+                });
+            // On a screen marked OK, while the focus is where Enter is the
+            // screen's (a text entry or area) or on OK, a revision that
+            // changes the screen's choices (only then: this is the branch
+            // for another choice screen) makes such a cursor follow its
+            // first enabled choice, so that a first
+            // choice the revision enables is the screen's answer again
+            // (MUI-052, the owner, 2027-01-01). While the list has the
+            // focus, the cursor is the person's to see: kept by ID while
+            // its choice is enabled, as on any screen.
+            let away = matches!(self.zone, Zone::Entry(_) | Zone::Ok);
+            let replace = document.has_ok() && nobody_chose && away;
+            let kept = kept.filter(|_| !replace);
             self.selected = kept.or_else(|| first_enabled(&screen));
             // The revision, not the person, put the cursor on another
             // choice: Enter or OK confirms it before acting on it (KG-08d).
             // A cursor kept by ID, even one moved to another row, is the
-            // person's.
+            // person's. In the list this holds for every move. A move of a
+            // cursor nobody chose, with no other move pending, when no
+            // choice answered before the revision (the cursor on none, on
+            // an action, a disabled choice, or one OK would not take), is
+            // marked placed: OK and Enter in a text entry or area take it at
+            // once, once a frame draws it whole in view (KG-08a). Where a
+            // choice answered, its dot shown, the move is one of KG-08d
+            // from everywhere: the first press shows where the cursor went
+            // (the owner, 2027-01-01).
             let after = self
                 .selected
                 .and_then(|index| screen.choices.get(index))
                 .map(|choice| choice.id.as_str());
             if after != before.as_deref() {
+                let placed = nobody_chose && !pending && !answered;
                 self.cursor_moved = after.is_some();
+                self.cursor_placed = self.cursor_moved && placed;
                 // While an entry is lost, the state given back with it
                 // (KG-08d): this move stays one the person did not make.
                 if self.kept_entry.is_some() {
@@ -1351,9 +1475,23 @@ impl RasterController {
             }
             self.screen = screen;
         }
+        self.remember_shown(document);
         // The regions, their splits and the region shown read-only
         // (MUI-070 LR-18, LR-28).
         self.follow_regions(document);
+    }
+
+    /// Keep what the next revision decides whether a choice answered on:
+    /// whether `document` is marked OK, and its actions (KG-08e).
+    fn remember_shown(&mut self, document: &Document) {
+        self.shown_ok = document.has_ok();
+        self.shown_actions = self
+            .screen
+            .choices
+            .iter()
+            .filter(|choice| document.is_action(&choice.id))
+            .map(|choice| choice.id.clone())
+            .collect();
     }
 
     fn focused_item_owned(&self) -> Option<(String, String)> {
@@ -1529,9 +1667,14 @@ impl RasterController {
     }
 
     /// Whether a revision moved the list's cursor and no key of the
-    /// person's has acknowledged it since (KG-08d).
+    /// person's has acknowledged it since (KG-08d), as the focused zone
+    /// sees it: from a text entry or area and from OK, a cursor nobody chose
+    /// that a revision placed when no choice answered is not a move to
+    /// confirm (the owner,
+    /// 2027-01-01); from the list it is. What activation picks, the dot and
+    /// the accessibility tree all read this, so that they agree.
     pub(crate) fn cursor_moved(&self) -> bool {
-        self.cursor_moved
+        self.cursor_moved && !(self.cursor_placed && matches!(self.zone, Zone::Entry(_) | Zone::Ok))
     }
 
     /// Whether the list's cursor is the screen's answer for OK and Enter in
@@ -1684,6 +1827,17 @@ impl RasterController {
         }
     }
 
+    /// Whether [`RasterKey::PrimaryEnter`] is the screen's OK here (MUI-059
+    /// TA-23, TA-23a): a text entry or area has the focus, no row menu is
+    /// open, the screen is marked `with_ok()`, and the document holds no
+    /// `SecretEntry` (MK-06).
+    fn primary_enter_acts(&self, document: &Document) -> bool {
+        matches!(self.zone, Zone::Entry(_))
+            && self.menu.is_none()
+            && document.has_ok()
+            && !document.has_secret_entry()
+    }
+
     /// Whether `key` is held while edits are in flight: one that would
     /// act on a value the person has not seen, a shortcut included
     /// (MUI-068 MK-03). Edits, focus moves and scrolling are not, nor
@@ -1699,6 +1853,7 @@ impl RasterController {
             RasterKey::Activate if matches!(self.zone, Zone::Splitter(_)) => false,
             RasterKey::Press(Target::Splitter(_) | Target::Region(_)) => false,
             RasterKey::Activate
+            | RasterKey::PrimaryEnter
             | RasterKey::Shortcut(_)
             | RasterKey::Standard(_)
             | RasterKey::StandardButton(_) => true,
@@ -1887,7 +2042,7 @@ impl RasterController {
                     .filter(|choice| choice.enabled)
                     .map(|choice| choice.id.clone());
                 if let Some(id) = cursor.clone() {
-                    if picks_cursor(document, self.zone, &id, self.cursor_moved, answers) {
+                    if picks_cursor(document, self.zone, &id, self.cursor_moved(), answers) {
                         if self.cursor_hidden {
                             // Not drawn whole in view: show it first, and
                             // act on the next press, once it is seen.
@@ -2542,8 +2697,13 @@ impl RasterController {
             RasterKey::Interrupt => return RasterOutcome::Interrupt,
             // A held Enter's repeat after a menu's entry was chosen, in the
             // zone it closed onto, until a new revision (CM-10).
-            RasterKey::Activate if self.repeat() => return RasterOutcome::Continue,
-            RasterKey::Activate => return self.activate(document),
+            RasterKey::Activate | RasterKey::PrimaryEnter if self.repeat() => {
+                return RasterOutcome::Continue
+            }
+            // Primary+Enter reaches here only in a text entry or area on a
+            // screen marked OK (`Self::primary_enter_acts`): the act of
+            // Enter in a text entry, by its path (MUI-059 TA-23, TA-23a).
+            RasterKey::Activate | RasterKey::PrimaryEnter => return self.activate(document),
             RasterKey::Menu => return self.open_menu(document),
             RasterKey::MenuAt(target) => return self.menu_at(document, target),
             RasterKey::Shortcut(shortcut) => return self.shortcut(document, &shortcut),
@@ -2714,6 +2874,9 @@ impl Controller for RasterController {
             reveal_cursor: false,
             cursor_hidden: false,
             cursor_moved: false,
+            cursor_placed: false,
+            shown_ok: false,
+            shown_actions: Vec::new(),
             chosen_cursor,
             entries,
             scrolls: Vec::new(),
@@ -2739,6 +2902,7 @@ impl Controller for RasterController {
             controller.start_on_mark(document);
         }
         controller.sync_index(document);
+        controller.remember_shown(document);
         controller
     }
 
@@ -2783,6 +2947,13 @@ impl Controller for RasterController {
             }
             key => key,
         };
+        if key == RasterKey::PrimaryEnter && !self.primary_enter_acts(document) {
+            // Nothing at all, neither held nor acted on (TA-23a, MK-06).
+            if self.edits_in_flight == 0 {
+                self.held = None;
+            }
+            return Ok(RasterOutcome::Continue);
+        }
         if self.edits_in_flight == 0 {
             // Held, then not released before this key: the person has gone
             // on, so it is dropped rather than acted on late.
@@ -2928,6 +3099,7 @@ impl Controller for RasterController {
         };
         self.screen = screen;
         self.selected = selected;
+        self.remember_shown(document);
         // The host's focus, given by the person's key or on another choice:
         // an entry a revision took away is not given back (MUI-027). A host
         // repeating its focus on each revision changes nothing.
@@ -2945,6 +3117,10 @@ impl Controller for RasterController {
             _ if after != before.as_deref() => after.is_some(),
             _ => self.cursor_moved,
         };
+        if moved != self.cursor_moved || after != before.as_deref() {
+            // The host's move, or the person's: never one nobody chose.
+            self.cursor_placed = false;
+        }
         self.cursor_moved = moved;
         // The host's focus is chosen on purpose for the person's key, and
         // whenever it moves the cursor: a revision's is confirmed first
@@ -3359,6 +3535,7 @@ mod tests {
                 visible: 40,
                 line: 20,
                 cursor_unseen: false,
+                caret: None,
             },
             false,
             false,
@@ -3536,6 +3713,7 @@ mod tests {
                 visible: 40,
                 line: 20,
                 cursor_unseen: false,
+                caret: None,
             },
             false,
             false,

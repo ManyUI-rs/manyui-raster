@@ -301,6 +301,8 @@ mod mirror_tests;
 #[cfg(test)]
 mod missing_tests;
 #[cfg(test)]
+mod primary_enter_tests;
+#[cfg(test)]
 mod region_tests;
 #[cfg(test)]
 mod shaping_tests;
@@ -1192,6 +1194,7 @@ impl GraphicalRenderer {
             visible,
             line: self.look.metrics.body_line.height as u32,
             cursor_unseen: cursor_hidden || controller.cursor_moved(),
+            caret: caret_on_canvas(&plan, offset, size),
         };
         if let Some(row) = plan.row_height.filter(|row| *row > 0) {
             controller.set_page_rows(u64::from(visible / row as u32));
@@ -1244,6 +1247,37 @@ impl GraphicalRenderer {
         }
         Ok((plan, page))
     }
+}
+
+/// The caret bar of the focused text entry or area (MUI-048, MUI-059
+/// TA-53) on the canvas, with the content area scrolled to `offset` and
+/// each other pane at its own: clipped to its scrolling area, as the frame
+/// paints it, and to the canvas; `None` when none of it is in view. Call it
+/// once the panes' offsets are chosen.
+fn caret_on_canvas(
+    plan: &layout::Plan,
+    offset: u32,
+    (width, height): (u32, u32),
+) -> Option<PixelRect> {
+    let caret = plan.caret?;
+    let (x, y, w, h) = caret.rect;
+    let (width, height) = (width as i32, height as i32);
+    let (left, right, top, bottom, y) = if caret.content {
+        let view = plan.view(caret.pane, offset);
+        (view.x0, view.x1, view.top, view.bottom, y + view.dy)
+    } else {
+        (0, width, 0, height, y)
+    };
+    let x0 = x.max(left).max(0);
+    let x1 = (x + w).min(right).min(width);
+    let y0 = y.max(top).max(0);
+    let y1 = (y + h).min(bottom).min(height);
+    (x1 > x0 && y1 > y0).then(|| PixelRect {
+        x: x0 as u32,
+        y: y0 as u32,
+        width: (x1 - x0) as u32,
+        height: (y1 - y0) as u32,
+    })
 }
 
 /// A gate's refusal as a draw error.

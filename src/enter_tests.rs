@@ -492,3 +492,335 @@ fn a_cursor_the_host_only_repeats_does_not_answer() {
     present(&mut renderer, &mut gate);
     assert_eq!(gate.handle(RasterKey::Press(Target::Ok)), nothing());
 }
+
+/// MUI-052 as amended: a revision that enables a disabled first choice
+/// makes it the answer again, at once, while the cursor is one nobody
+/// chose (the owner, 2027-01-01); a
+/// cursor the person moved is kept, an action among them, which OK never
+/// takes. Enter in the field and Primary+Enter alike.
+#[test]
+fn a_first_choice_enabled_by_a_revision_answers_unless_the_person_chose_another() {
+    let at = |revision: u64, send: bool| {
+        form(
+            true,
+            false,
+            vec![
+                choice("send", send),
+                choice("discard", true),
+                choice("later", true),
+            ],
+        )
+        .with_action("discard")
+        .unwrap()
+        .with_revision(revision)
+    };
+    for key in [RasterKey::Activate, RasterKey::PrimaryEnter] {
+        // 1. No key: the cursor was put on Discard by default; the revision
+        // that enables Send puts it there, no move of KG-08d since nobody
+        // chose it (the owner, 2027-01-01), and the first press gives Send.
+        let mut renderer = renderer();
+        let mut gate = shown(&mut renderer, at(1, false));
+        assert_eq!(gate.focused_choice(), Some("discard"));
+        assert_eq!(gate.handle(key.clone()), nothing(), "{key:?}");
+        gate.replace_document(at(2, true));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("send"));
+        assert!(marked(&renderer, "send"));
+        assert_eq!(gate.handle(key.clone()), selects("send"), "{key:?}");
+        // 2. The person moved to Discard on purpose: kept, and an action,
+        // so nothing, before and after a confirming press.
+        for (steps, expected) in [(0, None), (1, Some("later"))] {
+            let mut gate = shown(&mut renderer, at(1, false));
+            gate.handle(RasterKey::NextZone).unwrap();
+            gate.handle(RasterKey::Point(Target::Button(1))).unwrap();
+            for _ in 0..steps {
+                gate.handle(RasterKey::Next).unwrap();
+            }
+            gate.handle(RasterKey::Point(Target::Entry { entry: 0, caret: 2 }))
+                .unwrap();
+            present(&mut renderer, &mut gate);
+            focus_on(&renderer, "widget:host");
+            gate.replace_document(at(2, true));
+            present(&mut renderer, &mut gate);
+            let kept = expected.unwrap_or("discard");
+            assert_eq!(gate.focused_choice(), Some(kept), "{key:?}");
+            assert!(!marked(&renderer, "send"));
+            match expected {
+                // 3. Another option the person moved to: taken.
+                Some(id) => {
+                    assert!(marked(&renderer, id));
+                    assert_eq!(gate.handle(key.clone()), selects(id), "{key:?}");
+                }
+                None => {
+                    for _ in 0..2 {
+                        assert_eq!(gate.handle(key.clone()), nothing(), "{key:?}");
+                        present(&mut renderer, &mut gate);
+                        assert!(!marked(&renderer, "send"));
+                    }
+                }
+            }
+        }
+        // The first choice stays disabled: nothing, the cursor left.
+        let mut gate = shown(&mut renderer, at(1, false));
+        gate.replace_document(at(2, false));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("discard"));
+        for _ in 0..2 {
+            assert_eq!(gate.handle(key.clone()), nothing(), "{key:?}");
+            present(&mut renderer, &mut gate);
+        }
+    }
+}
+
+/// A cursor the person chose, which a revision moves to the first choice of
+/// a screen marked OK by disabling it, is still a move of KG-08d: shown by
+/// the first press, taken by the next.
+#[test]
+fn a_chosen_cursor_a_revision_moves_is_still_shown_first() {
+    let at = |revision: u64, later: bool| {
+        form(
+            true,
+            false,
+            vec![choice("send", true), choice("later", later)],
+        )
+        .with_revision(revision)
+    };
+    for key in [RasterKey::Activate, RasterKey::PrimaryEnter] {
+        let mut renderer = renderer();
+        let mut gate = shown(&mut renderer, at(1, true));
+        gate.handle(RasterKey::NextZone).unwrap();
+        gate.handle(RasterKey::Next).unwrap();
+        gate.handle(RasterKey::PreviousZone).unwrap();
+        present(&mut renderer, &mut gate);
+        assert!(marked(&renderer, "later"));
+        gate.replace_document(at(2, false));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("send"));
+        assert!(!marked(&renderer, "send"));
+        assert_eq!(gate.handle(key.clone()), nothing(), "{key:?}");
+        present(&mut renderer, &mut gate);
+        assert!(marked(&renderer, "send"));
+        assert_eq!(gate.handle(key.clone()), selects("send"), "{key:?}");
+    }
+}
+
+/// A first choice a revision enables, below the fold: the cursor nobody
+/// chose goes there without a KG-08d move, but the first press still
+/// shows it (KG-08a), and the next takes it.
+#[test]
+fn a_first_choice_enabled_below_the_fold_is_still_revealed_first() {
+    let at = |revision: u64, send: bool| {
+        let mut children: Vec<Widget> = (0..60)
+            .map(|index| Widget::Text {
+                id: format!("line-{index}"),
+                text: format!("Line {index}"),
+            })
+            .collect();
+        children.insert(0, entry("host"));
+        children.push(choice("send", send));
+        children.push(choice("later", true));
+        let root = Widget::Group {
+            id: "root".into(),
+            label: String::new(),
+            children,
+        };
+        Document::new("form".into(), "Form".into(), root)
+            .unwrap()
+            .with_ok()
+            .with_revision(revision)
+    };
+    for key in [RasterKey::Activate, RasterKey::PrimaryEnter] {
+        let mut renderer = renderer();
+        let mut gate = shown(&mut renderer, at(1, false));
+        assert_eq!(gate.focused_choice(), Some("later"));
+        gate.replace_document(at(2, true));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("send"));
+        assert!(renderer.targets().rect(Target::Row(0)).is_none());
+        assert_eq!(gate.handle(key.clone()), nothing(), "{key:?}");
+        present(&mut renderer, &mut gate);
+        assert!(renderer.targets().rect(Target::Row(0)).is_some());
+        assert_eq!(gate.handle(key.clone()), selects("send"), "{key:?}");
+    }
+}
+
+/// Installer's review of the exemption: while the list has the focus, a
+/// revision's move of a cursor nobody chose is still confirmed first
+/// (KG-08d), and a cursor whose choice stays enabled is kept by ID, on a
+/// screen marked OK as on any other. `entry`: the person came into the list
+/// by Tab from an entry.
+fn list_at(entry: bool, choices: Vec<Widget>, action: Option<&str>) -> Document {
+    let mut children = Vec::new();
+    if entry {
+        children.push(self::entry("host"));
+    }
+    children.extend(choices);
+    let root = Widget::Group {
+        id: "root".into(),
+        label: String::new(),
+        children,
+    };
+    let mut document = Document::new("form".into(), "Form".into(), root)
+        .unwrap()
+        .with_ok();
+    if let Some(action) = action {
+        document = document.with_action(action).unwrap();
+    }
+    document
+}
+
+fn into_list(renderer: &mut GraphicalRenderer, document: Document, entry: bool) -> ControllerGate {
+    let mut gate = shown(renderer, document);
+    if entry {
+        gate.handle(RasterKey::NextZone).unwrap();
+        present(renderer, &mut gate);
+    }
+    assert!(renderer
+        .accessibility()
+        .focus()
+        .unwrap()
+        .key
+        .starts_with("choice:"));
+    gate
+}
+
+/// A case: its name, the choices before and after the revision, the
+/// action among them, and the choice the cursor falls to.
+type Case = (
+    &'static str,
+    Vec<Widget>,
+    Vec<Widget>,
+    Option<&'static str>,
+    &'static str,
+);
+
+#[test]
+fn in_the_list_a_revision_moving_a_cursor_nobody_chose_is_confirmed_first() {
+    // A and E: Clear disabled, the cursor falls to Abort, an action; B: a
+    // disabled; D: a removed, the cursor falls to b.
+    let a_b = |a: Option<bool>| {
+        let mut choices = Vec::new();
+        if let Some(enabled) = a {
+            choices.push(choice("a", enabled));
+        }
+        choices.push(choice("b", true));
+        choices
+    };
+    let cases: Vec<Case> = vec![
+        (
+            "A",
+            vec![choice("clear", true), choice("abort", true)],
+            vec![choice("clear", false), choice("abort", true)],
+            Some("abort"),
+            "abort",
+        ),
+        ("B", a_b(Some(true)), a_b(Some(false)), None, "b"),
+        ("D", a_b(Some(true)), a_b(None), None, "b"),
+    ];
+    for (name, first, second, action, fallback) in cases {
+        for entry in [false, true] {
+            let mut renderer = renderer();
+            let doc = list_at(entry, first.clone(), action).with_revision(1);
+            let mut gate = into_list(&mut renderer, doc, entry);
+            gate.replace_document(list_at(entry, second.clone(), action).with_revision(2));
+            present(&mut renderer, &mut gate);
+            assert_eq!(gate.focused_choice(), Some(fallback), "{name} {entry}");
+            assert!(!marked(&renderer, fallback), "{name} {entry}");
+            assert_eq!(
+                gate.handle(RasterKey::Activate),
+                nothing(),
+                "{name} {entry}"
+            );
+            present(&mut renderer, &mut gate);
+            // An action is a button, which has no dot.
+            assert_eq!(
+                marked(&renderer, fallback),
+                action.is_none(),
+                "{name} {entry}"
+            );
+            assert_eq!(
+                gate.handle(RasterKey::Activate),
+                selects(fallback),
+                "{name} {entry}"
+            );
+        }
+    }
+}
+
+#[test]
+fn in_the_list_a_cursor_nobody_chose_is_kept_by_id_when_a_choice_comes_first() {
+    // C, and F after Tab from an entry: a new choice above a, still
+    // enabled: the cursor stays on a, and Enter takes a at once.
+    for entry in [false, true] {
+        let mut renderer = renderer();
+        let first = vec![choice("a", true), choice("b", true)];
+        let second = vec![choice("new", true), choice("a", true), choice("b", true)];
+        let mut gate = into_list(
+            &mut renderer,
+            list_at(entry, first, None).with_revision(1),
+            entry,
+        );
+        gate.replace_document(list_at(entry, second, None).with_revision(2));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("a"), "{entry}");
+        assert!(marked(&renderer, "a"), "{entry}");
+        assert_eq!(gate.handle(RasterKey::Activate), selects("a"), "{entry}");
+    }
+    // From the entry instead: the cursor nobody chose follows the first
+    // choice, but `a` answered before, its dot shown, so the move is one of
+    // KG-08d (the owner, 2027-01-01): the first press shows `new`, the next
+    // takes it.
+    for key in [RasterKey::Activate, RasterKey::PrimaryEnter] {
+        let mut renderer = renderer();
+        let first = vec![choice("a", true), choice("b", true)];
+        let second = vec![choice("new", true), choice("a", true), choice("b", true)];
+        let mut gate = shown(&mut renderer, list_at(true, first, None).with_revision(1));
+        focus_on(&renderer, "widget:host");
+        assert!(marked(&renderer, "a"));
+        gate.replace_document(list_at(true, second, None).with_revision(2));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("new"));
+        assert!(!marked(&renderer, "new"));
+        assert_eq!(gate.handle(key.clone()), nothing(), "{key:?}");
+        present(&mut renderer, &mut gate);
+        assert!(marked(&renderer, "new"));
+        assert_eq!(gate.handle(key.clone()), selects("new"), "{key:?}");
+    }
+}
+
+/// The narrowed exemption (the owner, 2027-01-01): no choice answered
+/// before the revision when the cursor was on a choice the same revision
+/// disables, one OK would not take, or on none; the cursor nobody chose
+/// then goes to the first choice the revision enables, taken at once.
+#[test]
+fn with_no_answer_before_the_revision_the_first_press_takes_the_first_choice() {
+    let at = |revision: u64, send: bool, later: bool| {
+        form(
+            true,
+            false,
+            vec![choice("send", send), choice("later", later)],
+        )
+        .with_revision(revision)
+    };
+    for key in [RasterKey::Activate, RasterKey::PrimaryEnter] {
+        // On Later, which the revision disables as it enables Send.
+        let mut renderer = renderer();
+        let mut gate = shown(&mut renderer, at(1, false, true));
+        assert_eq!(gate.focused_choice(), Some("later"));
+        assert!(!marked(&renderer, "later"));
+        gate.replace_document(at(2, true, false));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("send"));
+        assert!(marked(&renderer, "send"));
+        assert_eq!(gate.handle(key.clone()), selects("send"), "{key:?}");
+        // On no choice at all.
+        let mut gate = ControllerGate::new_focused(at(1, false, true), None).unwrap();
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), None);
+        gate.replace_document(at(2, true, true));
+        present(&mut renderer, &mut gate);
+        assert_eq!(gate.focused_choice(), Some("send"));
+        assert!(marked(&renderer, "send"));
+        assert_eq!(gate.handle(key.clone()), selects("send"), "{key:?}");
+    }
+}

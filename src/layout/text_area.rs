@@ -26,7 +26,7 @@
 
 use manyui_core::Widget;
 
-use super::{text_error, Builder, Op, PlanTarget};
+use super::{text_error, Builder, Op, PlanCaret, PlanTarget};
 use crate::controller::{AreaMoves, EntryHit, EntryScroll, HitRow, Target};
 use crate::font::Weight;
 use crate::style::MARK_CONTRAST;
@@ -333,13 +333,16 @@ impl Builder<'_, '_> {
                 let caret_w = m.ring;
                 let caret_h = line * 4 / 5;
                 let left = (caret_x - caret_w / 2).min(x + w - b - caret_w).max(x + b);
+                let bar = (left, top + (line - caret_h) / 2, caret_w, caret_h);
                 self.ops.push(Op::Rect {
-                    x: left,
-                    y: top + (line - caret_h) / 2,
-                    w: caret_w,
-                    h: caret_h,
+                    x: bar.0,
+                    y: bar.1,
+                    w: bar.2,
+                    h: bar.3,
                     colour: s.text,
                 });
+                let inside = (x + b, y + b, w - 2 * b, h - 2 * b);
+                self.caret = PlanCaret::clipped(bar, inside, true, self.pane);
             }
             self.area_moves = Some(self.moves(&rows, *caret, at_caret, height, left_of, id));
         }

@@ -368,6 +368,39 @@ pub(crate) struct PlanTarget {
     pub pane: usize,
 }
 
+/// The caret bar of the focused text entry or text area, as drawn
+/// (MUI-048, MUI-059 TA-53), clipped to the field's box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlanCaret {
+    /// The bar: x, y, width and height, as the field's box is placed.
+    pub rect: (i32, i32, i32, i32),
+    /// In the scrolling content.
+    pub content: bool,
+    /// The scrolling area it is in, when `content`, as for a target.
+    pub pane: usize,
+}
+
+impl PlanCaret {
+    /// The bar `bar` clipped to the box `field`, both x, y, width and
+    /// height; `None` when nothing of it is inside.
+    pub(crate) fn clipped(
+        bar: (i32, i32, i32, i32),
+        field: (i32, i32, i32, i32),
+        content: bool,
+        pane: usize,
+    ) -> Option<Self> {
+        let x0 = bar.0.max(field.0);
+        let y0 = bar.1.max(field.1);
+        let x1 = (bar.0 + bar.2).min(field.0 + field.2);
+        let y1 = (bar.1 + bar.3).min(field.1 + field.3);
+        (x1 > x0 && y1 > y0).then_some(Self {
+            rect: (x0, y0, x1 - x0, y1 - y0),
+            content,
+            pane,
+        })
+    }
+}
+
 /// Where a widget, the title or the product name was laid out, for the
 /// accessibility tree: the widget's ID, or `manyui.title`,
 /// `manyui.product` and `manyui.footer`.
@@ -479,6 +512,8 @@ pub(crate) struct Plan {
     pub areas: Vec<text_area::AreaDrawn>,
     /// The focused text area's caret moves (TA-21).
     pub area_moves: Option<AreaMoves>,
+    /// The caret bar of the focused text entry or area, as drawn.
+    pub caret: Option<PlanCaret>,
     /// The open row menu, drawn over the frame (MUI-068 CM-18): its
     /// operations are the last of `fixed`. While it is open, it is the
     /// frame's only pointer target.
@@ -727,6 +762,8 @@ struct Builder<'a, 'l> {
     area_heights: Vec<(String, usize)>,
     areas: Vec<text_area::AreaDrawn>,
     area_moves: Option<AreaMoves>,
+    /// The caret bar of the focused text entry or area, as drawn.
+    caret: Option<PlanCaret>,
     /// The column Up and Down keep in the focused text area.
     area_goal: Option<i32>,
     /// The scrolling area being laid out, as [`PlanTarget::pane`].
@@ -1820,6 +1857,7 @@ fn lay_out_plan(
         area_heights: heights.to_vec(),
         areas: Vec::new(),
         area_moves: None,
+        caret: None,
         area_goal: focus.goal,
         pane: 0,
         cursor_pane: 0,
@@ -1935,6 +1973,9 @@ fn lay_out_plan(
         }
         for placed in builder.boxes.iter_mut().filter(|placed| !placed.content) {
             placed.rect.1 += top;
+        }
+        if let Some(caret) = builder.caret.as_mut().filter(|caret| !caret.content) {
+            caret.rect.1 += top;
         }
         // A text entry's box: the only targets of the footer.
         for placed in builder.targets.iter_mut().filter(|placed| !placed.content) {
@@ -2187,6 +2228,7 @@ fn lay_out_plan(
         entry_hits: builder.entry_hits,
         areas: builder.areas,
         area_moves: builder.area_moves,
+        caret: builder.caret,
         menu: None,
         notice: None,
         #[cfg(test)]
