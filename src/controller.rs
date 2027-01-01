@@ -47,11 +47,12 @@
 //! choice, the first Enter or OK puts the cursor on that choice and shows
 //! it, and the next one acts (KG-08d). The owner confirmed this reading of
 //! a cursor on 2026-12-31: [`answers`] holds it. On a screen marked OK,
-//! while a text entry or area or OK has the focus, a revision puts a cursor
-//! nobody chose (the first enabled choice this controller took, a
+//! while a text entry or area or OK has the focus, a revision that changes
+//! the screen's choices puts a cursor nobody chose (the first enabled choice this controller took, a
 //! revision's fallback, Tab into the list) on its own first enabled choice,
 //! so that a first choice it enables answers again (KG-08e). When no choice
-//! answered before the revision (the cursor on none, on an action, on a
+//! answered before the revision, on the document that was on screen (the
+//! cursor on none, on an action, on a
 //! disabled choice, or on one OK would not take), that is no move of
 //! KG-08d from there (the owner, 2027-01-01): the first Enter, OK or
 //! Primary+Enter takes it at once, unless the frame on screen did not draw
@@ -1087,6 +1088,12 @@ pub struct RasterController {
     /// Meaningful only while `cursor_moved`; read through
     /// [`Self::cursor_moved`].
     cursor_placed: bool,
+    /// Of the document last followed: whether it was marked OK, and the
+    /// IDs of its choices that are actions (MUI-051). Whether a choice
+    /// answered before a revision is decided on the document that was on
+    /// screen, not on the revision (KG-08e).
+    shown_ok: bool,
+    shown_actions: Vec<String>,
     /// The choice, by ID, that the person put the list's cursor on on
     /// purpose: an arrow or a press on its row, or the host's focus for
     /// the person's key or its initial focus on it. While the cursor is on
@@ -1416,20 +1423,22 @@ impl RasterController {
             // does not lift.
             let pending = self.cursor_moved && !self.cursor_placed;
             // Whether a choice answered OK and Enter in a text entry before
-            // this revision: the cursor on an enabled option that is the
-            // screen's answer ([`answers`]), its dot drawn from there.
-            // Whether it is an action is read from the revision, which
-            // declares the actions again.
-            let answered = self.selected.is_some_and(|index| {
-                self.screen.choices.get(index).is_some_and(|choice| {
-                    choice.enabled
-                        && !document.is_action(&choice.id)
-                        && answers(&self.screen, index, self.chosen_cursor.as_deref())
-                })
-            });
+            // this revision: on the document that was on screen, marked OK,
+            // the cursor on an enabled option that is the screen's answer
+            // ([`answers`]), its dot drawn from there.
+            let answered = self.shown_ok
+                && self.selected.is_some_and(|index| {
+                    self.screen.choices.get(index).is_some_and(|choice| {
+                        choice.enabled
+                            && !self.shown_actions.contains(&choice.id)
+                            && answers(&self.screen, index, self.chosen_cursor.as_deref())
+                    })
+                });
             // On a screen marked OK, while the focus is where Enter is the
-            // screen's (a text entry or area) or on OK, such a cursor follows
-            // the first enabled choice of the revision, so that a first
+            // screen's (a text entry or area) or on OK, a revision that
+            // changes the screen's choices (only then: this is the branch
+            // for another choice screen) makes such a cursor follow its
+            // first enabled choice, so that a first
             // choice the revision enables is the screen's answer again
             // (MUI-052, the owner, 2027-01-01). While the list has the
             // focus, the cursor is the person's to see: kept by ID while
@@ -1466,9 +1475,23 @@ impl RasterController {
             }
             self.screen = screen;
         }
+        self.remember_shown(document);
         // The regions, their splits and the region shown read-only
         // (MUI-070 LR-18, LR-28).
         self.follow_regions(document);
+    }
+
+    /// Keep what the next revision decides whether a choice answered on:
+    /// whether `document` is marked OK, and its actions (KG-08e).
+    fn remember_shown(&mut self, document: &Document) {
+        self.shown_ok = document.has_ok();
+        self.shown_actions = self
+            .screen
+            .choices
+            .iter()
+            .filter(|choice| document.is_action(&choice.id))
+            .map(|choice| choice.id.clone())
+            .collect();
     }
 
     fn focused_item_owned(&self) -> Option<(String, String)> {
@@ -2852,6 +2875,8 @@ impl Controller for RasterController {
             cursor_hidden: false,
             cursor_moved: false,
             cursor_placed: false,
+            shown_ok: false,
+            shown_actions: Vec::new(),
             chosen_cursor,
             entries,
             scrolls: Vec::new(),
@@ -2877,6 +2902,7 @@ impl Controller for RasterController {
             controller.start_on_mark(document);
         }
         controller.sync_index(document);
+        controller.remember_shown(document);
         controller
     }
 
@@ -3073,6 +3099,7 @@ impl Controller for RasterController {
         };
         self.screen = screen;
         self.selected = selected;
+        self.remember_shown(document);
         // The host's focus, given by the person's key or on another choice:
         // an entry a revision took away is not given back (MUI-027). A host
         // repeating its focus on each revision changes nothing.

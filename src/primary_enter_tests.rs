@@ -619,3 +619,76 @@ fn back_from_the_list_the_first_press_shows_the_first_choice() {
         }
     }
 }
+
+/// The choices of each revision, and the one that is an action.
+type Revisions = dyn Fn(u64) -> (Vec<Widget>, Option<&'static str>);
+
+/// KG-08e decides whether a choice answered on the document that was on
+/// screen, not on the revision (Installer's review of fd20cec). M: `a`
+/// answered, the revision puts `new` first and makes `a` an action: a
+/// KG-08d move, shown first. V: the cursor on Discard, an action and the
+/// only choice, replaced by Send: nothing answered, Send taken at once.
+#[test]
+fn whether_a_choice_answered_is_read_on_the_document_on_screen() {
+    let m = |revision: u64| {
+        let doc = if revision == 1 {
+            vec![choice("a", true), choice("b", true)]
+        } else {
+            vec![choice("new", true), choice("a", true), choice("b", true)]
+        };
+        (doc, (revision == 2).then_some("a"))
+    };
+    let v = |revision: u64| {
+        if revision == 1 {
+            (vec![choice("discard", true)], Some("discard"))
+        } else {
+            (vec![choice("send", true)], None)
+        }
+    };
+    let cases: [(&str, &Revisions, &str, bool); 2] =
+        [("M", &m, "new", false), ("V", &v, "send", true)];
+    for (name, case, first, at_once) in cases {
+        // In an entry, in an area, and on OK: `a` made an action is drawn
+        // as a row, so OK stays.
+        for (place, area) in [("entry", false), ("area", true), ("OK", false)] {
+            let on_ok = place == "OK";
+            if on_ok && name == "V" {
+                // Discard alone is drawn as a button, and then no OK is.
+                continue;
+            }
+            let keys = match place {
+                "area" => vec![RasterKey::PrimaryEnter],
+                "OK" => vec![RasterKey::Activate],
+                _ => vec![RasterKey::Activate, RasterKey::PrimaryEnter],
+            };
+            for key in keys {
+                let at = |revision: u64| {
+                    let (choices, action) = case(revision);
+                    let mut doc = form(area, true, choices);
+                    if let Some(action) = action {
+                        doc = doc.with_action(action).unwrap();
+                    }
+                    doc.with_revision(revision)
+                };
+                let mut renderer = renderer();
+                let mut gate = shown(&mut renderer, at(1));
+                if on_ok {
+                    gate.handle(RasterKey::Point(Target::Ok)).unwrap();
+                    present(&mut renderer, &mut gate);
+                    assert_eq!(renderer.accessibility().focus().unwrap().key, "manyui.ok");
+                }
+                gate.replace_document(at(2));
+                present(&mut renderer, &mut gate);
+                let id = format!("{name} {place} {key:?}");
+                assert_eq!(gate.focused_choice(), Some(first), "{id}");
+                if at_once {
+                    assert_eq!(gate.handle(key.clone()), selects(first), "{id}");
+                } else {
+                    assert_eq!(gate.handle(key.clone()), nothing(), "{id}");
+                    present(&mut renderer, &mut gate);
+                    assert_eq!(gate.handle(key.clone()), selects(first), "{id}");
+                }
+            }
+        }
+    }
+}
