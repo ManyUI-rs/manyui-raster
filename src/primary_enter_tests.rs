@@ -543,3 +543,36 @@ fn a_caret_scrolled_out_of_view_is_none() {
     present(&mut renderer, &mut gate);
     assert!(caret(&gate).is_some());
 }
+
+/// A first choice a revision enables, with a cursor nobody chose: the first
+/// press gives it, in an entry and in an area, Enter in the entry too
+/// (MUI-052, the owner, 2027-01-01).
+#[test]
+fn a_first_choice_a_revision_enables_is_given_by_the_first_press() {
+    for area in KINDS {
+        let keys = if area {
+            vec![RasterKey::PrimaryEnter]
+        } else {
+            vec![RasterKey::Activate, RasterKey::PrimaryEnter]
+        };
+        for key in keys {
+            let at = |revision: u64, send: bool| {
+                form(
+                    area,
+                    true,
+                    vec![choice("send", send), choice("discard", true)],
+                )
+                .with_action("discard")
+                .unwrap()
+                .with_revision(revision)
+            };
+            let mut renderer = renderer();
+            let mut gate = shown(&mut renderer, at(1, false));
+            assert_eq!(gate.focused_choice(), Some("discard"));
+            assert_eq!(gate.handle(key.clone()), nothing(), "{area} {key:?}");
+            gate.replace_document(at(2, true));
+            present(&mut renderer, &mut gate);
+            assert_eq!(gate.handle(key.clone()), selects("send"), "{area} {key:?}");
+        }
+    }
+}

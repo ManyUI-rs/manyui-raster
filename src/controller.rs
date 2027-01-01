@@ -47,10 +47,14 @@
 //! choice, the first Enter or OK puts the cursor on that choice and shows
 //! it, and the next one acts (KG-08d). The owner confirmed this reading of
 //! a cursor on 2026-12-31: [`answers`] holds it. On a screen marked OK, a
-//! revision puts a cursor nobody chose on its own first enabled choice, so
-//! that a first choice it enables answers again (shown by the first press,
-//! as any cursor a revision moves); a cursor the person or the host chose
-//! stays where it is.
+//! revision puts a cursor nobody chose (the first enabled choice this
+//! controller took, a revision's fallback, Tab into the list) on its own
+//! first enabled choice, so that a first choice it enables answers again.
+//! That is no move of KG-08d (the owner, 2027-01-01): the first Enter, OK
+//! or Primary+Enter takes it at once, unless the frame on screen did not
+//! draw it whole in view, where the first press shows it (KG-08a). A cursor
+//! the person or the host chose stays where it is, and a revision that
+//! moves it is still confirmed first (KG-08d).
 //!
 //! # Show, then act (KG-08a, KG-08c, KG-08d)
 //!
@@ -1178,7 +1182,9 @@ struct Anchor {
 /// since an action (MUI-051) acts only from the list itself; from Back, or a tree, table or tiles,
 /// never. Never either while `moved`: a revision moved the cursor there
 /// and no key of the person's has acknowledged it, so that Enter or OK
-/// only confirms it (KG-08d). The one rule for what activation picks, for
+/// only confirms it (KG-08d). A cursor nobody chose that a revision puts on
+/// the first enabled choice of a screen marked OK is not `moved` (the
+/// owner, 2027-01-01): it is picked, and marked, at once. The one rule for what activation picks, for
 /// the radio dot that marks the cursor and for the accessibility tree's
 /// selected row, so that the three agree (the owner, 2026-12-26). A cursor
 /// not drawn whole in view is still picked: Enter or OK scrolls to it
@@ -1387,17 +1393,22 @@ impl RasterController {
             // selected row and what OK takes stay one (the owner,
             // 2026-12-26). A cursor the person or the host chose is kept.
             let chosen = before.is_some() && self.chosen_cursor == before;
-            let kept = kept.filter(|_| chosen || !document.has_ok());
+            let replaced = document.has_ok() && before.is_some() && !chosen;
+            let kept = kept.filter(|_| !replaced);
             self.selected = kept.or_else(|| first_enabled(&screen));
             // The revision, not the person, put the cursor on another
             // choice: Enter or OK confirms it before acting on it (KG-08d).
             // A cursor kept by ID, even one moved to another row, is the
-            // person's.
+            // person's. A cursor nobody chose, re-placed on a screen marked
+            // OK, is no such move (the owner, 2027-01-01): it was never the
+            // person's, so the next Enter or OK takes the first choice at
+            // once, once a frame draws it whole in view (KG-08a). A move
+            // not confirmed yet stays so.
             let after = self
                 .selected
                 .and_then(|index| screen.choices.get(index))
                 .map(|choice| choice.id.as_str());
-            if after != before.as_deref() {
+            if after != before.as_deref() && !replaced {
                 self.cursor_moved = after.is_some();
                 // While an entry is lost, the state given back with it
                 // (KG-08d): this move stays one the person did not make.
